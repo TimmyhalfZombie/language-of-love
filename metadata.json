@@ -1,0 +1,6 @@
+{
+  "name": "The language of love — Daisy",
+  "description": "A cinematic 3D typographic white daisy drawn with 20,000 'I love you' sentences in 117 languages.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

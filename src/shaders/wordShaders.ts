@@ -1,0 +1,251 @@
+// Every sentence is one instanced quad. The vertex shader grows it in place along its stem,
+// leaf, bract, petal or disc schedule driven by one shared clock uT (0..30 s) and per-flower
+// uTip[9] / uBud[9], ensuring every head stays locked to its growing stem tip.
+// Passes:
+//   SOLID — the sentences themselves (sharp alpha-to-coverage glyphs)
+//   GLOW  — a faint additive fresh-ink shimmer while sentences emerge
+//   PICK  — on-demand 1x1 GPU pick pass encoding world position and instance ID
+
+const vertex = /* glsl */ `
+  #include <common>
+  #include <logdepthbuf_pars_vertex>
+
+  attribute vec3 iPos0, iPos1, iTan0, iTan1, iNrm0, iNrm1, iHinge;
+  attribute vec4 iUV, iShape, iTime, iColor, iMeta, iFlower;
+
+  uniform float uT, uTime, uSway, uZoom;
+  uniform float uTip[9];
+  uniform float uBud[9];
+  uniform vec3 uStemP[36];
+  uniform vec3 uHeadBase[9];
+  uniform vec3 uHeadAxis[9];
+
+  varying vec2 vUv;
+  varying vec4 vRect;
+  varying vec3 vColor;
+  varying vec3 vWorldPos;
+  varying vec4 vState; // x: vVis, y: vFresh, z: vIsRay, w: 1-based instance ID
+
+  vec3 bez(float t, vec3 B0, vec3 B1, vec3 B2, vec3 B3) {
+    float s = 1.0 - t;
+    return s*s*s*B0 + 3.0*s*s*t*B1 + 3.0*s*t*t*B2 + t*t*t*B3;
+  }
+  mat3 rotZX(float az, float ax) {
+    float cz = cos(az), sz = sin(az), cx = cos(ax), sx = sin(ax);
+    return mat3(cz, sz, 0., -sz, cz, 0., 0., 0., 1.) * mat3(1., 0., 0., 0., cx, sx, 0., -sx, cx);
+  }
+
+  void main() {
+    float comp = iMeta.x;
+    float seed = iColor.w;
+    vUv = uv;
+    vRect = iUV;
+    vec2 p = position.xy;
+    float len = iShape.x, h = iShape.y;
+
+    // ---- single master clock uT + precomputed per-sentence schedule iTime
+    float a = smoothstep(iTime.x, iTime.x + max(iTime.y, 1e-4), uT);
+    float uo = iTime.w > 0.0
+      ? smoothstep(iTime.z, iTime.z + iTime.w, uT) * iFlower.z
+      : 1.0;
+
+    bool isLeaf = iFlower.x < -0.5;
+    int f = clamp(int(iFlower.x + 0.5), 0, 8);
+    float tipT = uTip[f];
+    float budScale = uBud[f];
+
+    vec3 B0 = uStemP[f * 4];
+    vec3 B1 = uStemP[f * 4 + 1];
+    vec3 B2 = uStemP[f * 4 + 2];
+    vec3 B3 = uStemP[f * 4 + 3];
+    vec3 headCentre = bez(tipT, B0, B1, B2, B3);
+
+    // ---- unfold: rotate about the petal/leaf hinge, preserving distance
+    vec3 d0 = iPos0 - iHinge, d1 = iPos1 - iHinge;
+    vec3 target = iHinge + normalize(mix(d0, d1, uo) + 1e-6) * mix(length(d0), length(d1), uo);
+    vec3 T = normalize(mix(iTan0, iTan1, uo));
+    vec3 N = normalize(mix(iNrm0, iNrm1, uo));
+    N = normalize(N - dot(N, T) * T);
+
+    // ---- each head sits strictly on its own stem tip; scale starts at 0 until tip finishes
+    float scale = 1.0;
+    if (comp > 1.5) {
+      target = headCentre + budScale * (target - uHeadBase[f]);
+      scale = budScale;
+    }
+
+    // ---- gentle breathing sway about each flower's own stem base
+    vec3 pivot = isLeaf ? vec3(0.0) : B0;
+    float hAmp = isLeaf ? 1.0 : (0.7 + 0.05 * B3.y);
+    float sw = iMeta.z * uSway * hAmp;
+    mat3 R = rotZX(
+      sw * 0.028 * sin(uTime * 0.5 + iFlower.w),
+      sw * 0.02 * sin(uTime * 0.37 + 1.3 + iFlower.w * 1.7)
+    );
+    target = pivot + R * (target - pivot);
+    headCentre = pivot + R * (headCentre - pivot);
+    T = R * T;
+    N = R * N;
+    vec3 B = cross(N, T);
+
+    // ---- local organic emergence (no far sky flights)
+    float e = 1.0 - pow(1.0 - a, 3.0);
+    float rem = 1.0 - e;
+    if (comp < 0.5) {
+      // stem: slides up out of the sentence below along stem direction
+      target -= T * (0.06 * rem);
+    } else if (comp < 1.5) {
+      // leaves: emerge outward from leaf base
+      vec3 leafBase = pivot + R * (iHinge - pivot);
+      vec3 fromBase = normalize(target - leafBase + 1e-5);
+      target -= fromBase * (0.08 * scale * rem);
+    } else if (comp < 2.5) {
+      // disc: rises out of the dome
+      vec3 hAxis = normalize(R * uHeadAxis[f]);
+      target -= hAxis * (0.03 * scale * rem);
+    } else {
+      // bracts & rays: grow outward from the bud/head centre
+      target = mix(headCentre, target, e);
+    }
+
+    float growScale = mix(0.25, 1.0, e);
+    len *= scale * growScale;
+    h *= scale * growScale;
+    vec3 surf = T * (p.x * len) + B * (p.y * h)
+              + N * (iShape.z * scale * growScale * 4.0 * p.x * p.x + iShape.w * scale * growScale * 4.0 * p.y * p.y);
+    vec3 wp = target + surf;
+    vWorldPos = wp;
+
+    float vis = smoothstep(0.0, 0.6, a);
+    if (comp > 1.5 && budScale < 1e-4) vis = 0.0;
+    float fresh = a > 0.0 ? (1.0 - smoothstep(0.0, 0.6, uT - iTime.x - iTime.y)) : 0.0;
+
+    float isRay = step(2.5, comp) * step(comp, 3.5);
+
+    // ---- light: warm white key, cool moonlight rim, ambient floor 0.30, plus interior zoom fill
+    vec3 V = normalize(cameraPosition - wp);
+    vec3 L = normalize(vec3(0.45, 0.85, 0.55));
+    float diff = abs(dot(N, L));
+    float rim = pow(1.0 - abs(dot(N, V)), 3.0);
+    vec3 base = iColor.rgb;
+    vColor = base * (0.30 + 0.8 * diff) * vec3(1.0, 0.98, 0.95)
+           + vec3(0.80, 0.88, 1.0) * rim * 0.14 * (0.3 + dot(base, vec3(0.33)))
+           + base * 0.08 * max(0.0, dot(-N, L)) * isRay;
+
+    // ---- disc floret twinkle once settled
+    vColor *= 1.0 + 0.06 * sin(uTime * 1.3 + seed * 40.0) * step(1.5, comp) * step(comp, 2.5) * a;
+
+    // ---- anti-blowout cap for smaller white daisy heads, then interior fill in ZOOM
+    vColor = min(vColor, vec3(0.9));
+    vColor += iColor.rgb * 0.10 * uZoom;
+
+    if (wp.y < 0.0) vis = 0.0;
+    vState = vec4(vis, fresh, isRay, float(gl_InstanceID + 1));
+
+    gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+    #include <logdepthbuf_vertex>
+  }
+`;
+
+const fragHead = /* glsl */ `
+  #include <logdepthbuf_pars_fragment>
+  uniform sampler2D uMap;
+  uniform vec2 uAtlasSize;
+  varying vec2 vUv;
+  varying vec4 vRect;
+  varying vec3 vColor;
+  varying vec3 vWorldPos;
+  varying vec4 vState;
+  vec2 atlasUv() {
+    float x = gl_FrontFacing ? vUv.x : 1.0 - vUv.x;   // readable from behind as well
+    return vec2(mix(vRect.x, vRect.z, x), mix(vRect.y, vRect.w, vUv.y));
+  }
+`;
+
+export const solidVertex = vertex;
+export const solidFragment =
+  fragHead +
+  /* glsl */ `
+  void main() {
+    #include <logdepthbuf_fragment>
+    float vVis = vState.x;
+    float vFresh = vState.y;
+    if (vVis < 0.002) discard;
+    float distToCam = distance(cameraPosition, vWorldPos);
+    float nearFade = smoothstep(0.004, 0.015, distToCam);
+    if (nearFade < 0.01) discard;
+
+    vec2 uv = atlasUv();
+    float a = texture2D(uMap, uv).a;                       // no bias, no neighbour sampling
+    vec2 dx = dFdx(uv * uAtlasSize), dy = dFdy(uv * uAtlasSize);
+    float lod = max(0.0, 0.5 * log2(max(dot(dx, dx), dot(dy, dy))));
+    a *= 1.0 + lod * 0.28;                                  // original far-distance rule: only thickens when minified
+    float th = mix(1.0, 0.42, vVis);
+    float cov = smoothstep(th - 0.14, th + 0.14, a) * nearFade;
+    if (cov < 0.01) discard;
+    vec3 col = vColor * (1.0 + 0.5 * vFresh) + vec3(1.0, 0.95, 0.85) * 0.08 * vFresh;
+    gl_FragColor = vec4(col, cov);
+  }
+`;
+
+export const glowVertex = vertex;
+export const glowFragment =
+  fragHead +
+  /* glsl */ `
+  void main() {
+    #include <logdepthbuf_fragment>
+    float vVis = vState.x;
+    float vFresh = vState.y;
+    if (vFresh < 0.01 || vVis < 0.01) discard;
+    float nearFade = smoothstep(0.004, 0.015, distance(cameraPosition, vWorldPos));
+    if (nearFade < 0.01) discard;
+    float halo = texture2D(uMap, atlasUv(), 1.0).a;
+    gl_FragColor = vec4(vColor * halo * vFresh * vVis * nearFade * 0.07, 1.0);
+  }
+`;
+
+export const pickVertex = vertex;
+export const pickFragment =
+  fragHead +
+  /* glsl */ `
+  uniform float uPickMode;
+
+  void main() {
+    #include <logdepthbuf_fragment>
+    float vVis = vState.x;
+    float vPickId = vState.w;
+    if (vVis < 0.002) discard;
+    float distToCam = distance(cameraPosition, vWorldPos);
+    float nearFade = smoothstep(0.004, 0.015, distToCam);
+    if (nearFade < 0.02) discard;
+
+    vec2 uv = atlasUv();
+    vec2 stepUv = 1.65 / uAtlasSize;
+    vec2 minUv = vRect.xy;
+    vec2 maxUv = vRect.zw;
+    float a = texture2D(uMap, uv).a;
+    float h1 = texture2D(uMap, clamp(uv + vec2(stepUv.x, stepUv.y), minUv, maxUv)).a;
+    float h2 = texture2D(uMap, clamp(uv + vec2(-stepUv.x, -stepUv.y), minUv, maxUv)).a;
+    if (max(a, max(h1, h2)) < 0.06) discard;
+
+    if (uPickMode < 0.5) {
+      // FloatType target: exact world position in RGB, 1-based instance ID in A
+      gl_FragColor = vec4(vWorldPos, vPickId);
+    } else if (uPickMode < 1.5) {
+      // RGBA8 pass A: 24-bit 1-based instance ID
+      float id = floor(vPickId + 0.5);
+      float r = mod(id, 256.0);
+      float g = mod(floor(id / 256.0), 256.0);
+      float b = mod(floor(id / 65536.0), 256.0);
+      gl_FragColor = vec4(r / 255.0, g / 255.0, b / 255.0, 1.0);
+    } else {
+      // RGBA8 pass B: 24-bit normalized distance [0..100]
+      float norm = clamp(distToCam / 100.0, 0.0, 1.0);
+      float q = floor(norm * 16777215.0 + 0.5);
+      float r = mod(q, 256.0);
+      float g = mod(floor(q / 256.0), 256.0);
+      float b = mod(floor(q / 65536.0), 256.0);
+      gl_FragColor = vec4(r / 255.0, g / 255.0, b / 255.0, 1.0);
+    }
+  }
+`;
