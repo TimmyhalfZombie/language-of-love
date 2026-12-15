@@ -10,9 +10,21 @@ import type { CameraState, DaisyUniforms } from '../animations/growthTimeline';
 
 const DEG = Math.PI / 180;
 const OVERVIEW_TARGET = new THREE.Vector3(0, 4.2, 0);
-const ZOOM_SPEED = 0.9;
 const TARGET_LERP_FACTOR = 0.25;
 const RESET_DURATION = 1.2;
+// Zoom: log-distance change per mouse-wheel notch (deltaY 100) → ~16 % closer per notch,
+// so the overview → readable-text trip takes ~20 notches instead of ~80.
+const ZOOM_LOG_PER_NOTCH = 0.18;
+// How fast queued zoom glides out (per second); higher = snappier, lower = floatier.
+const ZOOM_SMOOTHING = 11;
+const MAX_DIST = 30;
+// Auto-rotate only in the wide overview, and only after the user has been idle for a while,
+// so the view never drifts away from the point being zoomed into.
+const AUTO_ROTATE_MIN_DIST = 12;
+const AUTO_ROTATE_IDLE_MS = 4000;
+// Re-pick the surface under the cursor at most this often while the wheel keeps spinning.
+const REPICK_MS = 120;
+const REPICK_PX = 3;
 
 type OrbitControlsHandle = ComponentRef<typeof OrbitControls>;
 
@@ -58,7 +70,6 @@ export default function CameraController({
   atlas,
   geometryRef,
   unlocked,
-  zoomedIn,
   onZoomChange,
   onCaptionChange,
   onFirstInteract,
@@ -74,6 +85,13 @@ export default function CameraController({
   const tweenSwayRef = useRef<gsap.core.Tween | null>(null);
   const lastCaptionMsRef = useRef(0);
   const lastCaptionRef = useRef<PhraseInfo | null>(null);
+
+  // Zoom-to-point state: camera AND target are scaled about `anchor` (the sentence under the
+  // cursor), so that point stays under the cursor and the camera ends up facing the text.
+  const zoomVelRef = useRef(0); // pending log-distance change (negative = closer)
+  const anchorRef = useRef(new THREE.Vector3());
+  const lastPickRef = useRef({ x: -1, y: -1, t: 0 });
+  const lastInteractMsRef = useRef(0);
 
   const resetAnimRef = useRef({
     active: false,
@@ -136,6 +154,7 @@ export default function CameraController({
   const endPosScratch = useMemo(() => new THREE.Vector3(), []);
   const offsetScratch = useMemo(() => new THREE.Vector3(), []);
   const interpSpherical = useMemo(() => new THREE.Spherical(), []);
+  const ndcScratch = useMemo(() => new THREE.Vector3(), []);
 
   const view = useMemo(() => {
     const raw = new URLSearchParams(window.location.search).get('view');
@@ -159,6 +178,7 @@ export default function CameraController({
       tweenSwayRef.current = null;
       resetAnimRef.current.active = false;
       recenterActiveRef.current = false;
+      zoomVelRef.current = 0;
       zoomedInRef.current = false;
       lastCaptionRef.current = null;
       lastCaptionMsRef.current = 0;
@@ -228,6 +248,7 @@ export default function CameraController({
       r.endSpherical.theta = r.startSpherical.theta + dTheta;
 
       recenterActiveRef.current = false;
+      zoomVelRef.current = 0;
 
       if (zoomedInRef.current) {
         zoomedInRef.current = false;
@@ -254,49 +275,79 @@ export default function CameraController({
       }
     };
 
-    const zoomScaleNotch = Math.pow(0.95, -ZOOM_SPEED);
-    const notchFraction = 1 - 1 / zoomScaleNotch;
-
-    const onWheel = (e: WheelEvent) => {
+    const markInteract = () => {
+      lastInteractMsRef.current = performance.now();
       onFirstInteract();
       cancelReset();
+    };
 
-      if (e.deltaY < 0) {
+    // A point on the ray through (clientX, clientY) at `dist` from the camera, used when the
+    // cursor is over empty background (behaves like standard zoom-to-cursor).
+    const rayPoint = (clientX: number, clientY: number, dist: number, out: THREE.Vector3) => {
+      const rect = dom.getBoundingClientRect();
+      ndcScratch.set(
+        ((clientX - rect.left) / rect.width) * 2 - 1,
+        -((clientY - rect.top) / rect.height) * 2 + 1,
+        0.5
+      );
+      ndcScratch.unproject(persp).sub(camera.position).normalize();
+      return out.copy(camera.position).addScaledVector(ndcScratch, dist);
+    };
+
+    // Aim the zoom at the sentence under the cursor (or the ray point if none).
+    // Throttled: while the wheel keeps spinning in place, reuse the last anchor.
+    const aimAt = (clientX: number, clientY: number, force = false): PickHit | null => {
+      const now = performance.now();
+      const lp = lastPickRef.current;
+      const moved = Math.hypot(clientX - lp.x, clientY - lp.y) > REPICK_PX;
+      if (!force && !moved && now - lp.t < REPICK_MS) return null;
+      lastPickRef.current = { x: clientX, y: clientY, t: now };
+      const picker = ensurePicker();
+      const hit = picker ? picker.pick(clientX, clientY, persp) : null;
+      const ctrl = controlsRef.current;
+      if (hit) {
+        anchorRef.current.copy(hit.point);
+      } else if (ctrl) {
+        rayPoint(clientX, clientY, camera.position.distanceTo(ctrl.target), anchorRef.current);
+      }
+      return hit;
+    };
+
+    const wheelPixels = (e: WheelEvent) =>
+      e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 100 : e.deltaY;
+
+    const onWheel = (e: WheelEvent) => {
+      // We own the wheel completely: no page scroll, no browser zoom (ctrl+wheel), no
+      // OrbitControls dolly (its zoom is disabled; see <OrbitControls enableZoom={false}>).
+      e.preventDefault();
+      e.stopPropagation();
+      markInteract();
+
+      const notches = THREE.MathUtils.clamp(wheelPixels(e) / 100, -3, 3);
+      if (notches < 0) {
+        // zoom IN toward whatever is under the cursor
         recenterActiveRef.current = false;
-        const picker = ensurePicker();
-        const hit = picker ? picker.pick(e.clientX, e.clientY, persp) : null;
-        if (hit) {
-          const distToHit = camera.position.distanceTo(hit.point);
-          if (distToHit <= minDistRef.current + 1e-4) {
-            // Do not pass through a picked surface closer than MIN_DIST
-            e.preventDefault();
-            e.stopPropagation();
-            return;
-          }
-          desiredTargetRef.current.lerp(hit.point, notchFraction);
-        }
-      } else if (e.deltaY > 0) {
+        aimAt(e.clientX, e.clientY);
+        zoomVelRef.current += notches * ZOOM_LOG_PER_NOTCH;
+      } else if (notches > 0) {
+        // zoom OUT straight back from the current target, then drift back to the clump
+        const ctrl = controlsRef.current;
+        if (ctrl) anchorRef.current.copy(ctrl.target);
         recenterActiveRef.current = true;
+        zoomVelRef.current += notches * ZOOM_LOG_PER_NOTCH;
       }
     };
 
     const onPointerDown = () => {
-      onFirstInteract();
-      cancelReset();
+      markInteract();
       recenterActiveRef.current = false;
     };
 
-    // 2-finger pinch zoom-to-midpoint
+    // 2-finger pinch: same zoom-to-point, anchored at the pinch midpoint
     let prevPinchDist = 0;
-    let pinchMidX = 0;
-    let pinchMidY = 0;
-    let pinchHit: PickHit | null = null;
-    let lastPickMidX = -1;
-    let lastPickMidY = -1;
 
     const onTouchStart = (e: TouchEvent) => {
-      onFirstInteract();
-      cancelReset();
+      markInteract();
       if (e.touches.length >= 2) {
         e.preventDefault();
       }
@@ -304,52 +355,33 @@ export default function CameraController({
         const t0 = e.touches[0];
         const t1 = e.touches[1];
         prevPinchDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
-        pinchMidX = (t0.clientX + t1.clientX) * 0.5;
-        pinchMidY = (t0.clientY + t1.clientY) * 0.5;
-        const picker = ensurePicker();
-        pinchHit = picker ? picker.pick(pinchMidX, pinchMidY, persp) : null;
-        lastPickMidX = pinchMidX;
-        lastPickMidY = pinchMidY;
+        aimAt((t0.clientX + t1.clientX) * 0.5, (t0.clientY + t1.clientY) * 0.5, true);
       } else {
         prevPinchDist = 0;
-        pinchHit = null;
       }
     };
 
     const onTouchMove = (e: TouchEvent) => {
       if (e.touches.length < 2) return;
       e.preventDefault();
+      lastInteractMsRef.current = performance.now();
       const t0 = e.touches[0];
       const t1 = e.touches[1];
       const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
-      pinchMidX = (t0.clientX + t1.clientX) * 0.5;
-      pinchMidY = (t0.clientY + t1.clientY) * 0.5;
+      const midX = (t0.clientX + t1.clientX) * 0.5;
+      const midY = (t0.clientY + t1.clientY) * 0.5;
 
       if (prevPinchDist > 1) {
         const ratio = dist / prevPinchDist;
         if (ratio > 1.002) {
           recenterActiveRef.current = false;
-          if (!pinchHit || Math.hypot(pinchMidX - lastPickMidX, pinchMidY - lastPickMidY) > 16) {
-            const picker = ensurePicker();
-            pinchHit = picker ? picker.pick(pinchMidX, pinchMidY, persp) : null;
-            lastPickMidX = pinchMidX;
-            lastPickMidY = pinchMidY;
-          }
-          if (pinchHit) {
-            const distToHit = camera.position.distanceTo(pinchHit.point);
-            if (distToHit <= minDistRef.current + 1e-4) {
-              const ctrl = controlsRef.current;
-              if (ctrl) {
-                ctrl.target.lerp(pinchHit.point, 0.5);
-                desiredTargetRef.current.copy(pinchHit.point);
-              }
-            } else {
-              const f = THREE.MathUtils.clamp(1 - 1 / Math.pow(ratio, ZOOM_SPEED), 0, 0.35);
-              desiredTargetRef.current.lerp(pinchHit.point, f);
-            }
-          }
+          aimAt(midX, midY);
+          zoomVelRef.current -= Math.log(ratio);
         } else if (ratio < 0.998) {
+          const ctrl = controlsRef.current;
+          if (ctrl) anchorRef.current.copy(ctrl.target);
           recenterActiveRef.current = true;
+          zoomVelRef.current -= Math.log(ratio);
         }
       }
       prevPinchDist = dist;
@@ -358,7 +390,6 @@ export default function CameraController({
     const onTouchEnd = (e: TouchEvent) => {
       if (e.touches.length < 2) {
         prevPinchDist = 0;
-        pinchHit = null;
       }
     };
 
@@ -366,12 +397,19 @@ export default function CameraController({
       e.preventDefault();
     };
 
+    // Double-click a sentence: glide straight in to it, stopping at the readable limit.
+    // Double-click empty background: glide back to the overview.
     const onDblClick = (e: MouseEvent) => {
-      const picker = ensurePicker();
-      const hit = picker ? picker.pick(e.clientX, e.clientY, persp) : null;
+      markInteract();
+      const hit = aimAt(e.clientX, e.clientY, true);
       if (hit === null) {
         startResetToOverview();
+        return;
       }
+      recenterActiveRef.current = false;
+      const d = camera.position.distanceTo(hit.point);
+      const goal = minDistRef.current * 1.02;
+      zoomVelRef.current = d > goal ? Math.log(goal / d) : 0;
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -417,6 +455,7 @@ export default function CameraController({
     onCaptionChange,
     offsetScratch,
     endPosScratch,
+    ndcScratch,
   ]);
 
   // Target easing & reset glide run BEFORE drei OrbitControls.update() (priority -2 vs -1)
@@ -455,9 +494,47 @@ export default function CameraController({
       return;
     }
 
+    // ---- zoom to point: glide the queued zoom out smoothly, scaling camera AND target about
+    // the anchor (the sentence under the cursor). The anchor stays put on screen, the view
+    // direction is preserved, and the camera converges onto the text itself, never into
+    // the empty space between the flowers.
+    const zv = zoomVelRef.current;
+    if (Math.abs(zv) > 1e-5) {
+      const step = zv * (1 - Math.exp(-ZOOM_SMOOTHING * clampedDt));
+      zoomVelRef.current = zv - step;
+      let s = Math.exp(step);
+      const anchor = anchorRef.current;
+      if (s < 1) {
+        // the limit: never closer to the text than the readable MIN_DIST
+        const dA = camera.position.distanceTo(anchor);
+        const sMin = dA > 1e-6 ? minDistRef.current / dA : 1;
+        if (sMin >= 1) {
+          s = 1;
+          zoomVelRef.current = 0;
+        } else if (s < sMin) {
+          s = sMin;
+          zoomVelRef.current = 0;
+        }
+      } else {
+        const dT = camera.position.distanceTo(ctrl.target);
+        const sMax = dT > 1e-6 ? MAX_DIST / dT : 1;
+        if (s > sMax) {
+          s = Math.max(1, sMax);
+          zoomVelRef.current = 0;
+        }
+      }
+      if (s !== 1) {
+        camera.position.sub(anchor).multiplyScalar(s).add(anchor);
+        ctrl.target.sub(anchor).multiplyScalar(s).add(anchor);
+      }
+    }
+
     const alpha = 1 - Math.pow(1 - TARGET_LERP_FACTOR, clampedDt * 60);
 
-    if (recenterActiveRef.current) {
+    if (!recenterActiveRef.current) {
+      // nothing else steers the target: keep the recenter helper in sync with the zoom
+      desiredTargetRef.current.copy(ctrl.target);
+    } else {
       const dist = camera.position.distanceTo(ctrl.target);
       const recenterW = THREE.MathUtils.smoothstep(dist, 8, 20);
       if (recenterW > 1e-4) {
@@ -512,6 +589,13 @@ export default function CameraController({
     camera.up.set(0, 1, 0);
 
     const dist = camera.position.distanceTo(ctrl.target);
+
+    // Slow auto-rotate only in the wide overview after a few idle seconds; never while zooming.
+    ctrl.autoRotate =
+      !zoomedInRef.current &&
+      dist > AUTO_ROTATE_MIN_DIST &&
+      Math.abs(zoomVelRef.current) < 1e-4 &&
+      performance.now() - lastInteractMsRef.current > AUTO_ROTATE_IDLE_MS;
 
     // Hold flower still & stop autoRotate when zoomed in (< 3), restore when > 4
     if (!zoomedInRef.current && dist < 3) {
@@ -575,14 +659,15 @@ export default function CameraController({
       enabled={unlocked}
       enableDamping
       dampingFactor={0.06}
-      enableZoom
-      zoomSpeed={ZOOM_SPEED}
+      // zoom is handled above (zoom-to-text with a readable limit); OrbitControls only rotates
+      enableZoom={false}
       enablePan={false}
       rotateSpeed={0.6}
-      minDistance={minDist}
-      maxDistance={30}
+      // the readable limit is enforced against the text surface in the zoom code; a tiny
+      // minDistance here just keeps OrbitControls from fighting it
+      minDistance={0.05}
+      maxDistance={MAX_DIST}
       maxPolarAngle={Math.PI / 2 - 0.04}
-      autoRotate={unlocked && !zoomedIn}
       autoRotateSpeed={0.35}
     />
   );
