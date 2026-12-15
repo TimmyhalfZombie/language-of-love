@@ -1,13 +1,18 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas } from '@react-three/fiber';
 import { languages } from './data/languageData';
-import { loadFonts } from './utils/fonts';
+import { loadFonts, type FontStacks } from './utils/fonts';
 import { buildAtlas, type TextAtlas } from './utils/textAtlas';
-import { buildDaisy, type ClumpData, type PhraseInfo } from './utils/daisyCoordinates';
+import { buildDaisy, type ClumpData } from './utils/daisyCoordinates';
 import Experience from './components/Experience';
 import ClosingQuote from './components/ClosingQuote';
-import InteractionHint from './components/InteractionHint';
-import ZoomCaption from './components/ZoomCaption';
+import LoadingWords, { type LoadingWordsHandle } from './components/LoadingWords';
+
+// keep the floating-words loading screen up at least this long, so it never just flashes
+const LOADER_MIN_MS = 2400;
+// how long the dark backdrop takes to dissolve (the words keep floating) before the words
+// turn into 3D sentences and the opening starts; matches .lw-backdrop's CSS transition
+const BACKDROP_FADE_MS = 1700;
 
 interface SceneData {
   atlas: TextAtlas;
@@ -45,11 +50,14 @@ function detectWebGLCaps(): WebGLCaps {
 
 export default function App() {
   const [data, setData] = useState<SceneData | null>(null);
-  const [dotMounted, setDotMounted] = useState(true);
+  const [loaderMounted, setLoaderMounted] = useState(true);
+  const [sceneReady, setSceneReady] = useState(false);
+  const [startSignal, setStartSignal] = useState(false);
+  const [fontStacks, setFontStacks] = useState<FontStacks | null>(null);
+  const loaderRef = useRef<LoadingWordsHandle>(null);
   const [playId, setPlayId] = useState(0);
   const [unlocked, setUnlocked] = useState(false);
   const [zoomedIn, setZoomedIn] = useState(false);
-  const [zoomCaption, setZoomCaption] = useState<PhraseInfo | null>(null);
   const [openingQuoteVisible, setOpeningQuoteVisible] = useState(false);
   const [hasInteracted, setHasInteracted] = useState(false);
 
@@ -65,8 +73,11 @@ export default function App() {
     let active = true;
     let builtAtlas: TextAtlas | null = null;
 
+    const loadStart = performance.now();
     loadFonts().then((stacks) => {
       if (!active) return;
+      // the floating words switch to the exact fonts the 3D atlas uses (well before hand-off)
+      setFontStacks(stacks);
       const atlas = buildAtlas(languages, stacks, {
         maxTextureSize: webglCaps.maxTextureSize,
         maxAnisotropy: webglCaps.maxAnisotropy,
@@ -77,13 +88,15 @@ export default function App() {
       console.info(
         `[clump] ${daisy.count} sentences · ${daisy.languages} languages · ${daisy.flowerCount} flowers`
       );
-      setData({ atlas, daisy });
+      const wait = Math.max(0, LOADER_MIN_MS - (performance.now() - loadStart));
+      window.setTimeout(() => {
+        if (active) setData({ atlas, daisy });
+      }, wait);
     });
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'r' || e.key === 'R') {
         setZoomedIn(false);
-        setZoomCaption(null);
         setUnlocked(false);
         setOpeningQuoteVisible(false);
         setPlayId((n) => n + 1);
@@ -98,11 +111,21 @@ export default function App() {
     };
   }, [webglCaps]);
 
+  // scene warm -> the dark backdrop dissolves while the words keep floating -> then the
+  // words become 3D sentences (see handleSeedsTaken) and the opening starts
   useEffect(() => {
-    if (!data) return;
-    const t = window.setTimeout(() => setDotMounted(false), 620);
+    if (!sceneReady) return;
+    const t = window.setTimeout(() => setStartSignal(true), BACKDROP_FADE_MS);
     return () => window.clearTimeout(t);
-  }, [data]);
+  }, [sceneReady]);
+
+  const collectSeeds = useCallback(() => loaderRef.current?.collect() ?? [], []);
+
+  // called in the same frame the 3D seed sentences first render in the words' place
+  const handleSeedsTaken = useCallback(() => {
+    loaderRef.current?.hideWords();
+    window.setTimeout(() => setLoaderMounted(false), 300);
+  }, []);
 
   const handleQuoteVisible = useCallback(() => {
     setOpeningQuoteVisible(true);
@@ -114,7 +137,10 @@ export default function App() {
 
   const handleZoomChange = useCallback((isClose: boolean) => {
     setZoomedIn(isClose);
-    if (!isClose) setZoomCaption(null);
+  }, []);
+
+  const handleSceneReady = useCallback(() => {
+    setSceneReady(true);
   }, []);
 
   const handleFirstInteract = useCallback(() => {
@@ -149,20 +175,21 @@ export default function App() {
               onQuoteVisible={handleQuoteVisible}
               onOpeningComplete={handleOpeningComplete}
               onZoomChange={handleZoomChange}
-              onCaptionChange={setZoomCaption}
               onFirstInteract={handleFirstInteract}
+              onSceneReady={handleSceneReady}
+              startSignal={startSignal}
+              collectSeeds={collectSeeds}
+              onSeedsTaken={handleSeedsTaken}
             />
           )}
         </Canvas>
       </div>
-      {dotMounted && <div className={`daisy-loader-dot${data ? ' is-hidden' : ''}`} />}
-      <InteractionHint unlocked={unlocked} interacted={hasInteracted} />
+      {loaderMounted && <LoadingWords ref={loaderRef} revealing={sceneReady} stacks={fontStacks} />}
       <ClosingQuote
         openingVisible={openingQuoteVisible}
         unlocked={unlocked}
         tourProgress={hasInteracted || zoomedIn ? 1 : 0}
       />
-      <ZoomCaption visible={zoomCaption !== null} phrase={zoomCaption} />
     </>
   );
 }

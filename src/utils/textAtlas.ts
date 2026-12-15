@@ -37,6 +37,9 @@ export interface AtlasEntry {
   text: string;
   aspect: number;
   uv: [number, number, number, number];
+  /** atlas cell height ÷ the font size the phrase was drawn at: converts a CSS font size
+   *  into the on-screen height of this phrase's quad (used by the loading-screen hand-off) */
+  cellPerPx: number;
 }
 
 export interface TextAtlas {
@@ -131,6 +134,7 @@ export function buildAtlas(
       lang: e.lang,
       text: e.text,
       aspect: e.w / cell,
+      cellPerPx: cell / e.px,
       // uv rect (u0, vBottom, u1, vTop) — texture uses flipY
       uv: [e.x / atlasW, 1 - (e.y + cell) / chosenH, (e.x + e.w) / atlasW, 1 - e.y / chosenH],
     };

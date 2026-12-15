@@ -3,7 +3,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
 import gsap from 'gsap';
 import * as THREE from 'three';
-import type { ClumpData, PhraseInfo } from '../utils/daisyCoordinates';
+import type { ClumpData } from '../utils/daisyCoordinates';
 import type { TextAtlas } from '../utils/textAtlas';
 import { WordPicker, type PickHit } from '../utils/wordPicker';
 import type { CameraState, DaisyUniforms } from '../animations/growthTimeline';
@@ -37,7 +37,6 @@ interface CameraControllerProps {
   unlocked: boolean;
   zoomedIn: boolean;
   onZoomChange: (zoomedIn: boolean) => void;
-  onCaptionChange: (phrase: PhraseInfo | null) => void;
   onFirstInteract: () => void;
 }
 
@@ -71,7 +70,6 @@ export default function CameraController({
   geometryRef,
   unlocked,
   onZoomChange,
-  onCaptionChange,
   onFirstInteract,
 }: CameraControllerProps) {
   const { camera, size, gl } = useThree();
@@ -83,8 +81,6 @@ export default function CameraController({
   const recenterActiveRef = useRef(false);
   const zoomedInRef = useRef(false);
   const tweenSwayRef = useRef<gsap.core.Tween | null>(null);
-  const lastCaptionMsRef = useRef(0);
-  const lastCaptionRef = useRef<PhraseInfo | null>(null);
 
   // Zoom-to-point state: camera AND target are scaled about `anchor` (the sentence under the
   // cursor), so that point stays under the cursor and the camera ends up facing the text.
@@ -180,10 +176,7 @@ export default function CameraController({
       recenterActiveRef.current = false;
       zoomVelRef.current = 0;
       zoomedInRef.current = false;
-      lastCaptionRef.current = null;
-      lastCaptionMsRef.current = 0;
       onZoomChange(false);
-      onCaptionChange(null);
       return;
     }
 
@@ -202,7 +195,7 @@ export default function CameraController({
     desiredTargetRef.current.copy(targetRef.current);
     ctrl.target.copy(targetRef.current);
     ctrl.update();
-  }, [unlocked, cam, camera, view, onZoomChange, onCaptionChange]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [unlocked, cam, camera, view, onZoomChange]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Keep references up to date for event handlers
   const sizeRef = useRef(size);
@@ -259,10 +252,6 @@ export default function CameraController({
           duration: 0.4,
           ease: 'power2.out',
         });
-      }
-      if (lastCaptionRef.current !== null) {
-        lastCaptionRef.current = null;
-        onCaptionChange(null);
       }
     };
 
@@ -452,7 +441,6 @@ export default function CameraController({
     daisy.count,
     onFirstInteract,
     onZoomChange,
-    onCaptionChange,
     offsetScratch,
     endPosScratch,
     ndcScratch,
@@ -553,9 +541,8 @@ export default function CameraController({
     }
   }, -2);
 
-  // Opening choreography + post-unlock sway hold & center-screen caption
+  // Opening choreography + post-unlock sway hold
   useFrame((_, dt) => {
-    const persp = camera as THREE.PerspectiveCamera;
 
     if (!unlocked) {
       if (view) {
@@ -616,37 +603,6 @@ export default function CameraController({
         duration: 0.4,
         ease: 'power2.out',
       });
-    }
-
-    // Center-screen language caption when distance < 3 (throttled <= 250 ms)
-    if (dist < 3) {
-      const now = performance.now();
-      if (now - lastCaptionMsRef.current >= 250) {
-        lastCaptionMsRef.current = now;
-        if (!pickerRef.current && geometryRef.current) {
-          pickerRef.current = new WordPicker(gl, geometryRef.current, uniforms, atlas, daisy.count);
-        }
-        const picker = pickerRef.current;
-        if (picker) {
-          const rect = gl.domElement.getBoundingClientRect();
-          const hit = picker.pick(
-            rect.left + rect.width * 0.5,
-            rect.top + rect.height * 0.5,
-            persp
-          );
-          const info = hit ? (daisy.phraseLookup[hit.id] ?? null) : null;
-          if (
-            info?.lang !== lastCaptionRef.current?.lang ||
-            info?.text !== lastCaptionRef.current?.text
-          ) {
-            lastCaptionRef.current = info;
-            onCaptionChange(info);
-          }
-        }
-      }
-    } else if (lastCaptionRef.current !== null) {
-      lastCaptionRef.current = null;
-      onCaptionChange(null);
     }
 
     void dt;

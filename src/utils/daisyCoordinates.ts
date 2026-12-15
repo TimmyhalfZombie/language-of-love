@@ -219,19 +219,29 @@ export function buildDaisy(
     });
   }
 
-  // 5 small lanceolate stem leaves on flowers 0, 1, 3, 6, 7
-  const stemLeafAssignments: Array<{ fi: number; t: number; azOffset: number; L: number; W: number }> = [
-    { fi: 0, t: 0.38, azOffset: 35, L: 0.78, W: 0.15 },
-    { fi: 1, t: 0.45, azOffset: -60, L: 0.72, W: 0.14 },
-    { fi: 3, t: 0.52, azOffset: 140, L: 0.66, W: 0.13 },
-    { fi: 6, t: 0.42, azOffset: -120, L: 0.62, W: 0.13 },
-    { fi: 7, t: 0.48, azOffset: 75, L: 0.58, W: 0.12 },
-  ];
+  // 2–3 lanceolate leaves on EVERY stem, alternating sides up the stem (like a real daisy),
+  // lower leaves a little longer. Deterministic (no rnd()), and laid out after the flowers,
+  // so nothing on the flowers moves or changes language.
+  const LEAVES_PER_STEM = [3, 2, 3, 2, 3, 2, 3, 2, 2]; // index = flower id
+  const stemLeafAssignments: Array<{ fi: number; t: number; azOffset: number; L: number; W: number }> = [];
+  LEAVES_PER_STEM.forEach((n, fi) => {
+    for (let k = 0; k < n; k++) {
+      const t = n === 3 ? [0.2, 0.36, 0.52][k] : [0.26, 0.46][k];
+      const lower = 1 - k / Math.max(1, n - 1); // 1 at the lowest leaf, 0 at the highest
+      stemLeafAssignments.push({
+        fi,
+        t,
+        azOffset: fi * 67 + k * 180 + (k % 2 ? 25 : -25), // alternate sides, vary per stem
+        L: 0.5 + 0.18 * lower,
+        W: 0.11 + 0.03 * lower,
+      });
+    }
+  });
 
   stemLeafAssignments.forEach((sl, idx) => {
     const curve = stemCurves[sl.fi];
     const base = curve.getPoint(sl.t);
-    const az = sl.azOffset + idx * 53;
+    const az = sl.azOffset;
     const D = v3(Math.cos(az * DEG), 0, Math.sin(az * DEG));
     base.addScaledVector(D, stemRadii[sl.fi](sl.t) * 0.85);
     leafSpecs.push({
@@ -394,8 +404,10 @@ export function buildDaisy(
     }
   }
 
-  const LEAF_BED_SCALE = 1.2;
-  const STEM_LEAF_SCALE = 1.15;
+  // base leaves smaller, stem leaves much bigger (scaled in place about each leaf's own
+  // attachment point, so the layout, languages and growth timing are unchanged)
+  const LEAF_BED_SCALE = 0.85;
+  const STEM_LEAF_SCALE = 1.8;
   const FLOOR_MIN_Y = 0.03;
 
   const leafWordsMap = new Map<LeafSpec, WordRecord[]>();

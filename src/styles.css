@@ -31,88 +31,76 @@ body {
   touch-action: none !important;
 }
 
-@keyframes daisy-dot-pulse {
-  0%,
-  100% {
-    opacity: 0.28;
-    transform: translate(-50%, -50%) scale(0.85);
-  }
-  50% {
-    opacity: 0.95;
-    transform: translate(-50%, -50%) scale(1.15);
-  }
-}
-
-.daisy-loader-dot {
+/* loading screen: "I love you" in random languages floating in the dark */
+.loading-words {
   position: fixed;
-  top: 50%;
-  left: 50%;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #ffffff;
-  pointer-events: none;
-  z-index: 20;
-  transform: translate(-50%, -50%);
-  animation: daisy-dot-pulse 1.2s ease-in-out infinite;
-  transition: opacity 600ms ease;
-}
-
-.daisy-loader-dot.is-hidden {
-  opacity: 0;
-}
-
-.interaction-hint {
-  position: fixed;
-  left: 50%;
-  bottom: 24px;
-  transform: translateX(-50%);
-  max-width: 90vw;
-  text-align: center;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  font-size: 12px;
-  letter-spacing: 0.1em;
-  color: rgba(240, 244, 255, 0.65);
+  inset: 0;
+  z-index: 30;
+  overflow: hidden;
   pointer-events: none;
   user-select: none;
-  white-space: nowrap;
-  z-index: 15;
-  opacity: 0;
-  transition: opacity 600ms ease;
 }
 
-.interaction-hint.is-visible {
+/* same dark as the 3D scene; dissolves slowly once the scene is warm, while the words keep
+   floating on top, so the scene simply emerges from the darkness behind them */
+.lw-backdrop {
+  position: absolute;
+  inset: 0;
+  background: #04050a;
   opacity: 1;
+  transition: opacity 1.6s ease-in-out;
 }
 
-.zoom-caption {
-  position: fixed;
-  left: 50%;
-  bottom: 26px;
-  transform: translateX(-50%) translateY(6px);
-  max-width: min(88vw, 520px);
-  padding: 7px 15px;
-  border-radius: 999px;
-  background: rgba(6, 9, 18, 0.68);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  border: 1px solid rgba(240, 244, 255, 0.14);
-  color: rgba(240, 244, 255, 0.92);
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  font-size: 13px;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  pointer-events: none;
-  z-index: 16;
+.lw-backdrop.is-revealing {
   opacity: 0;
-  transition:
-    opacity 200ms ease,
-    transform 200ms ease;
 }
 
-.zoom-caption.is-visible {
-  opacity: 1;
-  transform: translateX(-50%) translateY(0);
+.lw-words {
+  position: absolute;
+  inset: 0;
+}
+
+.lw-word {
+  position: absolute;
+  white-space: nowrap;
+  transform: translate(-50%, -50%);
+  font-weight: 600; /* same weight the 3D text atlas is drawn with */
+}
+
+.lw-inner {
+  display: inline-block;
+  line-height: 1.2;
+  opacity: 0;
+  animation:
+    lw-in 1.4s ease forwards var(--delay),
+    lw-float var(--dur) ease-in-out infinite alternate var(--delay);
+}
+
+/* zero-size marker sitting on the text baseline (used to line up the 3D hand-off) */
+.lw-baseline {
+  display: inline-block;
+  width: 0;
+  height: 0;
+  vertical-align: baseline;
+}
+
+@keyframes lw-in {
+  to {
+    opacity: var(--op);
+  }
+}
+
+@keyframes lw-float {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(var(--drift));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lw-inner {
+    animation: lw-in 0.6s ease forwards;
+  }
 }

@@ -1,6 +1,8 @@
-// Every sentence is one instanced quad. The vertex shader grows it in place along its stem,
-// leaf, bract, petal or disc schedule driven by one shared clock uT (0..30 s) and per-flower
-// uTip[9] / uBud[9], ensuring every head stays locked to its growing stem tip.
+// Every sentence is one instanced quad. Driven by one shared clock uT (0..30 s), it flies in
+// from the dark along a curved path (facing the camera), then settles onto its stem, leaf,
+// bract, petal or disc guide and merges into the flower, landing exactly at the time its
+// precomputed schedule iTime says. Per-flower uTip[9] / uBud[9] keep every head locked to its
+// growing stem tip.
 // Passes:
 //   SOLID — the sentences themselves (sharp alpha-to-coverage glyphs)
 //   GLOW  — a faint additive fresh-ink shimmer while sentences emerge
@@ -19,6 +21,13 @@ const vertex = /* glsl */ `
   uniform vec3 uStemP[36];
   uniform vec3 uHeadBase[9];
   uniform vec3 uHeadAxis[9];
+
+  // Loading-screen hand-off: up to 32 sentences start exactly where a floating loading word
+  // was on screen (same text, size and colour) and fly from there into the flower.
+  uniform int uSeedCount;
+  uniform int uSeedInst[32];   // instance id of each seed sentence
+  uniform vec4 uSeedA[32];     // screen x, y (NDC), quad height (NDC), opacity
+  uniform vec3 uSeedC[32];     // the word's colour (linear)
 
   varying vec2 vUv;
   varying vec4 vRect;
@@ -44,7 +53,6 @@ const vertex = /* glsl */ `
     float len = iShape.x, h = iShape.y;
 
     // ---- single master clock uT + precomputed per-sentence schedule iTime
-    float a = smoothstep(iTime.x, iTime.x + max(iTime.y, 1e-4), uT);
     float uo = iTime.w > 0.0
       ? smoothstep(iTime.z, iTime.z + iTime.w, uT) * iFlower.z
       : 1.0;
@@ -88,37 +96,80 @@ const vertex = /* glsl */ `
     N = R * N;
     vec3 B = cross(N, T);
 
-    // ---- local organic emergence (no far sky flights)
-    float e = 1.0 - pow(1.0 - a, 3.0);
-    float rem = 1.0 - e;
-    if (comp < 0.5) {
-      // stem: slides up out of the sentence below along stem direction
-      target -= T * (0.06 * rem);
-    } else if (comp < 1.5) {
-      // leaves: emerge outward from leaf base
-      vec3 leafBase = pivot + R * (iHinge - pivot);
-      vec3 fromBase = normalize(target - leafBase + 1e-5);
-      target -= fromBase * (0.08 * scale * rem);
-    } else if (comp < 2.5) {
-      // disc: rises out of the dome
-      vec3 hAxis = normalize(R * uHeadAxis[f]);
-      target -= hAxis * (0.03 * scale * rem);
-    } else {
-      // bracts & rays: grow outward from the bud/head centre
-      target = mix(headCentre, target, e);
+    // ---- the journey (as in the original rose): each sentence flies in from the nearby dark
+    // along a curved path, facing the camera, then settles onto its guide surface and merges
+    // into the flower. It LANDS exactly when the growth schedule says it is fully in place
+    // (iTime.x + iTime.y), so the build order (stems -> buds -> petals -> discs) is unchanged.
+    float fd = comp < 0.5 ? 1.1 : comp < 1.5 ? 1.4 : comp < 2.5 ? 1.3 : comp < 3.5 ? 1.5 : 1.3;
+    float land = iTime.x + iTime.y;
+    // no flight starts before the opening does (nothing is already mid-air at uT = 0)
+    float fstart = max(land - fd, 0.0);
+    float local = clamp((uT - fstart) / max(land - fstart, 0.3), 0.0, 1.0);
+    float e = 1.0 - pow(1.0 - local, 3.0);
+
+    int seedIdx = -1;
+    for (int k = 0; k < 32; k++) {
+      if (k >= uSeedCount) break;
+      if (uSeedInst[k] == gl_InstanceID) { seedIdx = k; break; }
     }
 
-    float growScale = mix(0.25, 1.0, e);
-    len *= scale * growScale;
-    h *= scale * growScale;
-    vec3 surf = T * (p.x * len) + B * (p.y * h)
-              + N * (iShape.z * scale * growScale * 4.0 * p.x * p.x + iShape.w * scale * growScale * 4.0 * p.y * p.y);
-    vec3 wp = target + surf;
-    vWorldPos = wp;
+    // deterministic per-sentence start offset (replaces the original's random iFrom)
+    float h1 = fract(sin(seed * 91.17 + 3.1) * 43758.5453);
+    float h2 = fract(sin(seed * 47.53 + 7.7) * 24634.6345);
+    float h3 = fract(sin(seed * 13.91 + 1.9) * 35791.2468);
+    float ang = h1 * 6.2831853;
+    float elev = (h2 - 0.35) * 1.1;   // mostly from the sides, slightly above
+    float rad = comp < 0.5 ? 0.9 + h3 * 1.1 : comp < 1.5 ? 1.1 + h3 * 1.5 : 1.2 + h3 * 1.6;
+    vec3 fromOff = vec3(cos(ang) * cos(elev), sin(elev), sin(ang) * cos(elev)) * rad;
 
-    float vis = smoothstep(0.0, 0.6, a);
+    vec3 O = target + fromOff;
+    if (O.y < 0.2) O.y = 0.2 + fract(seed * 13.0);
+    vec3 swirl = vec3(sin(seed * 81.0), 0.4 + cos(seed * 37.0) * 0.5, cos(seed * 53.0)) * 0.45;
+    vec3 C = mix(O, target, 0.45) + swirl + cross(normalize(target - O + 1e-5), vec3(0.0, 1.0, 0.0)) * 0.55;
+    vec3 pos = (1.0 - e) * (1.0 - e) * O + 2.0 * (1.0 - e) * e * C + e * e * target;
+
+    len *= scale;
+    h *= scale;
+    vec3 surf = T * (p.x * len) + B * (p.y * h)
+              + N * (iShape.z * scale * 4.0 * p.x * p.x + iShape.w * scale * 4.0 * p.y * p.y);
+    vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+    vec3 camUp    = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+    float settle = smoothstep(0.55, 1.0, local);           // billboard -> lies onto the surface
+    vec3 bill = (camRight * p.x * len + camUp * p.y * h) * mix(0.35, 1.0, e);
+    vec3 wp = pos + mix(bill, surf, settle);
+
+    float vis = smoothstep(0.02, 0.45, local);
     if (comp > 1.5 && budScale < 1e-4) vis = 0.0;
-    float fresh = a > 0.0 ? (1.0 - smoothstep(0.0, 0.6, uT - iTime.x - iTime.y)) : 0.0;
+    float a = settle;
+    // glow while travelling, gone once merged (the glow pass and the solid boost read this)
+    float fresh = local > 0.0 ? 1.0 - settle : 0.0;
+
+    // ---- seed sentence: begins as the loading-screen word, glued to the screen, then
+    // peels away slowly (ease-in-out) and flies into its place on the flower
+    float seedMix = 0.0;
+    if (seedIdx >= 0) {
+      vec4 sa = uSeedA[seedIdx];
+      float sl = clamp(uT / max(land, 0.5), 0.0, 1.0);
+      float se = sl * sl * (3.0 - 2.0 * sl);
+      vec3 fwd = -vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]);
+      float D = 3.0;
+      float P00 = projectionMatrix[0][0];
+      float P11 = projectionMatrix[1][1];
+      // the exact world point under the word's screen position, D units in front of the camera
+      vec3 Os = cameraPosition + fwd * D + camRight * (sa.x * D / P00) + camUp * (sa.y * D / P11);
+      vec3 Cs = mix(Os, target, 0.5) + swirl * 0.6;
+      vec3 ps = (1.0 - se) * (1.0 - se) * Os + 2.0 * (1.0 - se) * se * Cs + se * se * target;
+      float hB = sa.z * D / P11;                 // same on-screen height as the word
+      float ratio = len / max(h, 1e-6);
+      float settleS = smoothstep(0.6, 1.0, sl);
+      vec3 billS = camRight * p.x * mix(hB * ratio, len, se) + camUp * p.y * mix(hB, h, se);
+      wp = ps + mix(billS, surf, settleS);
+      vis = 1.0;
+      a = settleS;
+      fresh = (1.0 - settleS) * smoothstep(0.05, 0.5, se);
+      seedMix = 1.0 - smoothstep(0.0, 0.75, se); // 1 = still looks like the loading word
+    }
+    vWorldPos = wp;
 
     float isRay = step(2.5, comp) * step(comp, 3.5);
 
@@ -138,6 +189,12 @@ const vertex = /* glsl */ `
     // ---- anti-blowout cap for smaller white daisy heads, then interior fill in ZOOM
     vColor = min(vColor, vec3(0.9));
     vColor += iColor.rgb * 0.10 * uZoom;
+
+    // seed: start in the loading word's own colour/brightness, warm into the flower's colour
+    if (seedIdx >= 0) {
+      vec4 sa = uSeedA[seedIdx];
+      vColor = mix(vColor, uSeedC[seedIdx] * sa.w, seedMix);
+    }
 
     if (wp.y < 0.0) vis = 0.0;
     vState = vec4(vis, fresh, isRay, float(gl_InstanceID + 1));
@@ -199,8 +256,10 @@ export const glowFragment =
     if (vFresh < 0.01 || vVis < 0.01) discard;
     float nearFade = smoothstep(0.004, 0.015, distance(cameraPosition, vWorldPos));
     if (nearFade < 0.01) discard;
-    float halo = texture2D(uMap, atlasUv(), 1.0).a;
-    gl_FragColor = vec4(vColor * halo * vFresh * vVis * nearFade * 0.07, 1.0);
+    // original rose-style travelling glow; vFresh is 0 once a sentence has merged,
+    // so settled text is never softened by this pass
+    float halo = texture2D(uMap, atlasUv(), 2.0).a;
+    gl_FragColor = vec4(vColor * halo * vFresh * vVis * nearFade * 0.3, 1.0);
   }
 `;
 
