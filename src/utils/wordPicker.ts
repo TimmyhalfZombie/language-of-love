@@ -87,7 +87,11 @@ export class WordPicker {
     const prevAutoClear = this.gl.autoClear;
     const prevClearAlpha = this.gl.getClearAlpha();
     this.gl.getClearColor(this.clearColor);
-    const prevView = camera.view ? { ...camera.view } : null;
+    // Only restore a view offset that was actually ACTIVE before picking. After
+    // clearViewOffset() three.js keeps `camera.view` (enabled = false) holding the last 1×1
+    // pick window; re-applying that would lock the main camera onto a single pixel and
+    // break the whole view from the second pick on.
+    const prevView = camera.view && camera.view.enabled ? { ...camera.view } : null;
 
     let hit: PickHit | null = null;
 
