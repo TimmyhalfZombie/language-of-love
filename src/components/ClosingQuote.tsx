@@ -41,7 +41,7 @@ export default function ClosingQuote({
           : 'opacity 2400ms cubic-bezier(0.37, 0, 0.63, 1)',
       }}
     >
-      Love has no language, yet every language knows how to express it.
+      Love speaks no single language, yet it blooms in every one.
     </div>
   );
 }
