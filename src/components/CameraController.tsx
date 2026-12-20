@@ -25,10 +25,6 @@ const AUTO_ROTATE_IDLE_MS = 4000;
 // Re-pick the surface under the cursor at most this often while the wheel keeps spinning.
 const REPICK_MS = 120;
 const REPICK_PX = 3;
-// Hover: re-pick the sentence under a still-moving mouse at most this often.
-const HOVER_PICK_MS = 70;
-// How fast the hovered sentence lifts in / settles back (per second).
-const HOVER_EASE = 9;
 // A click is a press that barely moved and was quick; it waits a moment so a double-click
 // (zoom in) does not also scatter the flower.
 const CLICK_MOVE_PX = 6;
@@ -100,13 +96,6 @@ export default function CameraController({
   const lastPickRef = useRef({ x: -1, y: -1, t: 0 });
   const lastInteractMsRef = useRef(0);
 
-  // Hover + click-to-scatter state
-  const hoverRef = useRef({
-    x: 0, y: 0, active: false, pending: false, lastPick: 0,
-    id: -1, amt: 0, prevId: -1, prevAmt: 0, cursorPointer: false,
-  });
-  const labelRef = useRef<HTMLDivElement | null>(null);
-
   // the GPU picker is created lazily, the first time it is needed
   const getPicker = (): WordPicker | null => {
     if (!pickerRef.current && geometryRef.current) {
@@ -114,19 +103,6 @@ export default function CameraController({
     }
     return pickerRef.current;
   };
-
-  // the little language label that follows the cursor over a sentence
-  useEffect(() => {
-    const el = document.createElement('div');
-    el.className = 'hover-label';
-    el.setAttribute('aria-hidden', 'true');
-    document.body.appendChild(el);
-    labelRef.current = el;
-    return () => {
-      el.remove();
-      labelRef.current = null;
-    };
-  }, []);
 
   const resetAnimRef = useRef({
     active: false,
@@ -368,7 +344,6 @@ export default function CameraController({
       markInteract();
       recenterActiveRef.current = false;
       down = { x: e.clientX, y: e.clientY, t: e.timeStamp };
-      hoverRef.current.active = false; // no hover while dragging
     };
 
     // Click (or tap) a daisy or its stem: its head's sentences scatter and drift back.
@@ -391,22 +366,6 @@ export default function CameraController({
       const y = e.clientY;
       window.clearTimeout(clickTimer);
       clickTimer = window.setTimeout(() => scatterAt(x, y), CLICK_DELAY_MS);
-    };
-
-    const onPointerMove = (e: PointerEvent) => {
-      const hv = hoverRef.current;
-      if (e.pointerType !== 'mouse' || e.buttons !== 0) {
-        hv.active = false;
-        return;
-      }
-      hv.x = e.clientX;
-      hv.y = e.clientY;
-      hv.active = true;
-      hv.pending = true;
-    };
-
-    const onPointerLeave = () => {
-      hoverRef.current.active = false;
     };
 
     // 2-finger pinch: same zoom-to-point, anchored at the pinch midpoint
@@ -489,8 +448,6 @@ export default function CameraController({
     dom.addEventListener('wheel', onWheel, { capture: true, passive: false });
     dom.addEventListener('pointerdown', onPointerDown, { capture: true });
     dom.addEventListener('pointerup', onPointerUp);
-    dom.addEventListener('pointermove', onPointerMove);
-    dom.addEventListener('pointerleave', onPointerLeave);
     dom.addEventListener('touchstart', onTouchStart, { capture: true, passive: false });
     dom.addEventListener('touchmove', onTouchMove, { capture: true, passive: false });
     dom.addEventListener('touchend', onTouchEnd, { capture: true });
@@ -504,10 +461,7 @@ export default function CameraController({
       dom.removeEventListener('wheel', onWheel, { capture: true });
       dom.removeEventListener('pointerdown', onPointerDown, { capture: true });
       dom.removeEventListener('pointerup', onPointerUp);
-      dom.removeEventListener('pointermove', onPointerMove);
-      dom.removeEventListener('pointerleave', onPointerLeave);
       window.clearTimeout(clickTimer);
-      hoverRef.current.active = false;
       dom.removeEventListener('touchstart', onTouchStart, { capture: true });
       dom.removeEventListener('touchmove', onTouchMove, { capture: true });
       dom.removeEventListener('touchend', onTouchEnd, { capture: true });
@@ -532,63 +486,6 @@ export default function CameraController({
     ndcScratch,
   ]);
 
-  // Hover: pick the sentence under the (still) mouse, lift + glow it in the shader,
-  // show its language next to the cursor, and a pointer cursor over clickable daisies.
-  const updateHover = (dt: number) => {
-    const hv = hoverRef.current;
-    const now = performance.now();
-    if (hv.active && hv.pending && now - hv.lastPick > HOVER_PICK_MS && !resetAnimRef.current.active) {
-      hv.pending = false;
-      hv.lastPick = now;
-      const picker = getPicker();
-      const hit = picker ? picker.pick(hv.x, hv.y, camera as THREE.PerspectiveCamera) : null;
-      const id = hit ? hit.id : -1;
-      if (id !== hv.id) {
-        if (hv.id >= 0) {
-          hv.prevId = hv.id;
-          hv.prevAmt = hv.amt;
-        }
-        hv.id = id;
-        hv.amt = 0;
-      }
-    }
-    if (!hv.active && hv.id >= 0) {
-      hv.prevId = hv.id;
-      hv.prevAmt = hv.amt;
-      hv.id = -1;
-      hv.amt = 0;
-    }
-    const k = 1 - Math.exp(-HOVER_EASE * dt);
-    if (hv.id >= 0) hv.amt += (1 - hv.amt) * k;
-    hv.prevAmt += (0 - hv.prevAmt) * k;
-    if (hv.prevAmt < 0.002) {
-      hv.prevAmt = 0;
-      hv.prevId = -1;
-    }
-    uniforms.uHoverId.value = hv.id;
-    uniforms.uHoverAmt.value = hv.amt;
-    uniforms.uHoverPrevId.value = hv.prevId;
-    uniforms.uHoverPrevAmt.value = hv.prevAmt;
-
-    const label = labelRef.current;
-    if (label) {
-      if (hv.id >= 0) {
-        const lang = daisy.phraseLookup[hv.id]?.lang ?? '';
-        if (label.textContent !== lang) label.textContent = lang;
-        label.style.transform = `translate(${hv.x + 16}px, ${hv.y + 18}px)`;
-        label.classList.add('is-visible');
-      } else {
-        label.classList.remove('is-visible');
-      }
-    }
-
-    const clickable = hv.id >= 0 && daisy.attributes.iFlower[hv.id * 4] > -0.5;
-    if (clickable !== hv.cursorPointer) {
-      hv.cursorPointer = clickable;
-      gl.domElement.style.cursor = clickable ? 'pointer' : '';
-    }
-  };
-
   // Target easing & reset glide run BEFORE drei OrbitControls.update() (priority -2 vs -1)
   useFrame((_, dt) => {
     if (!unlocked) return;
@@ -596,7 +493,6 @@ export default function CameraController({
     if (!ctrl) return;
 
     const clampedDt = Math.min(dt, 0.05);
-    updateHover(clampedDt);
     const reset = resetAnimRef.current;
 
     if (reset.active) {

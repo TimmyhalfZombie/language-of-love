@@ -109,11 +109,7 @@ export default function Experience({
       uSeedInst: { value: new Array(MAX_SEEDS).fill(-1) },
       uSeedA: { value: Array.from({ length: MAX_SEEDS }, () => new THREE.Vector4()) },
       uSeedC: { value: Array.from({ length: MAX_SEEDS }, () => new THREE.Vector3()) },
-      // interaction (see CameraController): hover lift/glow and click-to-scatter per flower
-      uHoverId: { value: -1 },
-      uHoverAmt: { value: 0 },
-      uHoverPrevId: { value: -1 },
-      uHoverPrevAmt: { value: 0 },
+      // click-to-scatter: per-flower start time (see CameraController)
       uBurstStart: { value: new Array(9).fill(-100) },
     };
   }, [daisy]);

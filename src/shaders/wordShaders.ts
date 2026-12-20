@@ -29,12 +29,7 @@ const vertex = /* glsl */ `
   uniform vec4 uSeedA[32];     // screen x, y (NDC), quad height (NDC), opacity
   uniform vec3 uSeedC[32];     // the word's colour (linear)
 
-  // Interaction: hovered sentence (lifts + glows) and the one fading out after it,
-  // and per-flower "scatter" start times (click a daisy: its sentences blow out and drift back)
-  uniform int uHoverId;
-  uniform float uHoverAmt;
-  uniform int uHoverPrevId;
-  uniform float uHoverPrevAmt;
+  // per-flower "scatter" start times (click a daisy: its sentences blow out and drift back)
   uniform float uBurstStart[9];
 
   varying vec2 vUv;
@@ -233,14 +228,6 @@ const vertex = /* glsl */ `
       fresh = (1.0 - settleS) * smoothstep(0.05, 0.5, se);
       seedMix = 1.0 - smoothstep(0.0, 0.75, se); // 1 = still looks like the loading word
     }
-    // ---- hover: the sentence under the cursor lifts toward the viewer, grows a touch, glows
-    float hov = (gl_InstanceID == uHoverId ? uHoverAmt : 0.0)
-              + (gl_InstanceID == uHoverPrevId ? uHoverPrevAmt : 0.0);
-    if (hov > 0.0) {
-      vec3 liftDir = normalize(cameraPosition - pos);
-      wp = pos + (wp - pos) * (1.0 + 0.14 * hov) + liftDir * h * 1.6 * hov;
-      fresh = max(fresh, hov * 0.9);
-    }
     vWorldPos = wp;
 
     float isRay = step(2.5, comp) * step(comp, 3.5);
@@ -261,7 +248,6 @@ const vertex = /* glsl */ `
     // ---- anti-blowout cap for smaller white daisy heads, then interior fill in ZOOM
     vColor = min(vColor, vec3(0.9));
     vColor += iColor.rgb * 0.10 * uZoom;
-    vColor = vColor * (1.0 + 0.7 * hov) + vec3(1.0, 0.86, 0.58) * 0.22 * hov;
 
     // seed: start in the loading word's own colour/brightness, warm into the flower's colour
     if (seedIdx >= 0) {
