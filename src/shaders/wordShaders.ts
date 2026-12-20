@@ -29,6 +29,14 @@ const vertex = /* glsl */ `
   uniform vec4 uSeedA[32];     // screen x, y (NDC), quad height (NDC), opacity
   uniform vec3 uSeedC[32];     // the word's colour (linear)
 
+  // Interaction: hovered sentence (lifts + glows) and the one fading out after it,
+  // and per-flower "scatter" start times (click a daisy: its sentences blow out and drift back)
+  uniform int uHoverId;
+  uniform float uHoverAmt;
+  uniform int uHoverPrevId;
+  uniform float uHoverPrevAmt;
+  uniform float uBurstStart[9];
+
   varying vec2 vUv;
   varying vec4 vRect;
   varying vec3 vColor;
@@ -38,6 +46,10 @@ const vertex = /* glsl */ `
   vec3 bez(float t, vec3 B0, vec3 B1, vec3 B2, vec3 B3) {
     float s = 1.0 - t;
     return s*s*s*B0 + 3.0*s*s*t*B1 + 3.0*s*t*t*B2 + t*t*t*B3;
+  }
+  vec3 rotAxis(vec3 v, vec3 k, float a) {   // Rodrigues: rotate v about unit axis k
+    float c = cos(a), s = sin(a);
+    return v * c + cross(k, v) * s + k * dot(k, v) * (1.0 - c);
   }
   mat3 rotZX(float az, float ax) {
     float cz = cos(az), sz = sin(az), cx = cos(ax), sx = sin(ax);
@@ -94,6 +106,60 @@ const vertex = /* glsl */ `
     headCentre = pivot + R * (headCentre - pivot);
     T = R * T;
     N = R * N;
+
+    // deterministic per-sentence hashes (flight start offset, scatter direction)
+    float h1 = fract(sin(seed * 91.17 + 3.1) * 43758.5453);
+    float h2 = fract(sin(seed * 47.53 + 7.7) * 24634.6345);
+    float h3 = fract(sin(seed * 13.91 + 1.9) * 35791.2468);
+
+    // ---- wind: one smooth gust field rolls across the clump. Everything (stems, stem leaves,
+    // heads) samples the same field at its own position, so attached parts move together.
+    // Bend grows with height^2, heads nod into the wind, petals breathe, leaves flutter.
+    // uSway is 0 while zoomed in, so text being read never moves.
+    bool isHead = comp > 1.5 && !isLeaf;
+    vec3 windDir = vec3(0.82, 0.0, 0.57);
+    vec3 windSide = vec3(-0.57, 0.0, 0.82);
+    vec3 wq = isHead ? headCentre : target;
+    float hgt = clamp(wq.y / 6.5, 0.0, 1.3);
+    float ph = uTime * 0.85 - dot(wq.xz, windDir.xz) * 0.45;
+    float gust = 0.55 + 0.45 * sin(uTime * 0.23) * sin(uTime * 0.131 + 1.7);
+    float wave = 0.35 + 0.65 * sin(ph) + 0.22 * sin(ph * 2.3 + 1.1);
+    vec3 windOff = (windDir * wave + windSide * 0.3 * sin(ph * 0.7 + 2.0)) * (0.16 * gust * hgt * hgt * uSway);
+    windOff.y = -0.5 * dot(windOff, windOff) / max(wq.y, 0.5);
+    if (isHead) {
+      vec3 nodAxis = vec3(windDir.z, 0.0, -windDir.x);
+      float nod = -wave * gust * 0.07 * uSway;
+      target = headCentre + rotAxis(target - headCentre, nodAxis, nod);
+      T = rotAxis(T, nodAxis, nod);
+      N = rotAxis(N, nodAxis, nod);
+      if (comp > 2.5 && comp < 3.5) {   // ray petals breathe
+        target = headCentre + (target - headCentre) * (1.0 + 0.025 * uSway * sin(uTime * 0.9 + iFlower.w * 2.0));
+      }
+      headCentre += windOff;
+    } else if (isLeaf) {
+      float lr = length(target - iHinge);
+      target += N * lr * 0.06 * uSway * (0.4 + 0.6 * gust) * sin(uTime * 2.3 + seed * 7.0 + target.y * 1.3);
+    }
+    target += windOff;
+
+    // ---- scatter: a clicked daisy's sentences blow outward, tumble, and drift back one by one
+    float burst = 0.0;
+    if (comp > 1.5 && !isLeaf) {
+      float bt = uTime - uBurstStart[f];
+      if (bt >= 0.0 && bt < 6.0) {
+        float outE = 1.0 - pow(1.0 - clamp(bt / 0.45, 0.0, 1.0), 3.0);
+        float back = smoothstep(0.7 + h3 * 0.9, 2.6 + h3 * 1.6, bt);
+        burst = outE * (1.0 - back);
+      }
+    }
+    if (burst > 0.0) {
+      vec3 radial = normalize(target - headCentre + vec3(1e-4));
+      vec3 dir = normalize(radial + vec3(0.0, 0.55, 0.0) + (vec3(h1, h2, h3) - 0.5) * 0.9);
+      target += dir * (0.5 + 0.9 * h3) * max(budScale, 0.3) * burst;
+      float spin = burst * (h1 - 0.5) * 4.0;
+      T = rotAxis(T, radial, spin);
+      N = rotAxis(N, radial, spin);
+    }
     vec3 B = cross(N, T);
 
     // ---- the journey (as in the original rose): each sentence flies in from the nearby dark
@@ -114,9 +180,6 @@ const vertex = /* glsl */ `
     }
 
     // deterministic per-sentence start offset (replaces the original's random iFrom)
-    float h1 = fract(sin(seed * 91.17 + 3.1) * 43758.5453);
-    float h2 = fract(sin(seed * 47.53 + 7.7) * 24634.6345);
-    float h3 = fract(sin(seed * 13.91 + 1.9) * 35791.2468);
     float ang = h1 * 6.2831853;
     float elev = (h2 - 0.35) * 1.1;   // mostly from the sides, slightly above
     float rad = comp < 0.5 ? 0.9 + h3 * 1.1 : comp < 1.5 ? 1.1 + h3 * 1.5 : 1.2 + h3 * 1.6;
@@ -143,6 +206,7 @@ const vertex = /* glsl */ `
     float a = settle;
     // glow while travelling, gone once merged (the glow pass and the solid boost read this)
     float fresh = local > 0.0 ? 1.0 - settle : 0.0;
+    fresh = max(fresh, burst * 0.7);   // scattered sentences shimmer while away
 
     // ---- seed sentence: begins as the loading-screen word, glued to the screen, then
     // peels away slowly (ease-in-out) and flies into its place on the flower
@@ -169,6 +233,14 @@ const vertex = /* glsl */ `
       fresh = (1.0 - settleS) * smoothstep(0.05, 0.5, se);
       seedMix = 1.0 - smoothstep(0.0, 0.75, se); // 1 = still looks like the loading word
     }
+    // ---- hover: the sentence under the cursor lifts toward the viewer, grows a touch, glows
+    float hov = (gl_InstanceID == uHoverId ? uHoverAmt : 0.0)
+              + (gl_InstanceID == uHoverPrevId ? uHoverPrevAmt : 0.0);
+    if (hov > 0.0) {
+      vec3 liftDir = normalize(cameraPosition - pos);
+      wp = pos + (wp - pos) * (1.0 + 0.14 * hov) + liftDir * h * 1.6 * hov;
+      fresh = max(fresh, hov * 0.9);
+    }
     vWorldPos = wp;
 
     float isRay = step(2.5, comp) * step(comp, 3.5);
@@ -189,6 +261,7 @@ const vertex = /* glsl */ `
     // ---- anti-blowout cap for smaller white daisy heads, then interior fill in ZOOM
     vColor = min(vColor, vec3(0.9));
     vColor += iColor.rgb * 0.10 * uZoom;
+    vColor = vColor * (1.0 + 0.7 * hov) + vec3(1.0, 0.86, 0.58) * 0.22 * hov;
 
     // seed: start in the loading word's own colour/brightness, warm into the flower's colour
     if (seedIdx >= 0) {

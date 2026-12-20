@@ -104,3 +104,29 @@ body {
     animation: lw-in 0.6s ease forwards;
   }
 }
+
+/* language label that follows the cursor over a hovered sentence */
+.hover-label {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 20;
+  pointer-events: none;
+  padding: 3px 10px 4px;
+  border-radius: 999px;
+  background: rgba(8, 10, 18, 0.55);
+  border: 1px solid rgba(240, 220, 170, 0.22);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  color: rgba(246, 236, 210, 0.92);
+  font-family: 'Cormorant Garamond', serif;
+  font-style: italic;
+  font-size: 14px;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 220ms ease;
+}
+.hover-label.is-visible {
+  opacity: 1;
+}

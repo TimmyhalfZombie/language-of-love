@@ -109,8 +109,20 @@ export default function Experience({
       uSeedInst: { value: new Array(MAX_SEEDS).fill(-1) },
       uSeedA: { value: Array.from({ length: MAX_SEEDS }, () => new THREE.Vector4()) },
       uSeedC: { value: Array.from({ length: MAX_SEEDS }, () => new THREE.Vector3()) },
+      // interaction (see CameraController): hover lift/glow and click-to-scatter per flower
+      uHoverId: { value: -1 },
+      uHoverAmt: { value: 0 },
+      uHoverPrevId: { value: -1 },
+      uHoverPrevAmt: { value: 0 },
+      uBurstStart: { value: new Array(9).fill(-100) },
     };
   }, [daisy]);
+
+  // dev only: lets headless checks step the animation clock (never shipped in a build)
+  useLayoutEffect(() => {
+    if (!import.meta.env.DEV) return;
+    (window as unknown as { __daisyUniforms?: DaisyUniforms }).__daisyUniforms = uniforms;
+  }, [uniforms]);
 
   const cam = useRef<CameraState>({
     radius: 6.5,
