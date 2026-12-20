@@ -109,8 +109,20 @@ export default function Experience({
       uSeedInst: { value: new Array(MAX_SEEDS).fill(-1) },
       uSeedA: { value: Array.from({ length: MAX_SEEDS }, () => new THREE.Vector4()) },
       uSeedC: { value: Array.from({ length: MAX_SEEDS }, () => new THREE.Vector3()) },
-      // click-to-scatter: per-flower start time (see CameraController)
-      uBurstStart: { value: new Array(9).fill(-100) },
+      // click interactions (see CameraController and wordShaders)
+      uPluckF: { value: -1 },
+      uPluckStart: { value: -100 },
+      uPluckA0: { value: 0 },
+      uPluckN: { value: 0 },
+      uPluckA: { value: Array.from({ length: 10 }, () => new THREE.Vector4(2, 2, 2, 2)) },
+      uPluckHero: { value: -1 },
+      uWaveStart: { value: -100 },
+      uWaveOrigin: { value: new THREE.Vector3() },
+      uWaveUV: { value: new THREE.Vector4() },
+      uWaveAspect: { value: 1 },
+      uSproutSlot: { value: -1 },
+      uSproutA: { value: Array.from({ length: 5 }, () => new THREE.Vector4(-100, 1e6, 0, -1)) },
+      uSproutPos: { value: Array.from({ length: 5 }, () => new THREE.Vector3()) },
     };
   }, [daisy]);
 

@@ -30,8 +30,18 @@ const REPICK_PX = 3;
 const CLICK_MOVE_PX = 6;
 const CLICK_MAX_MS = 400;
 const CLICK_DELAY_MS = 300;
-// Seconds before the same daisy can be scattered again (its sentences are back by then).
-const BURST_COOLDOWN = 4.4;
+// Click interactions (timings must match wordShaders):
+// 1. loves me / loves me not — the whole pluck + "loves me" + regrowth takes ~13 s
+const PLUCK_TOTAL = 13.2;
+// 3. translation wave — ring travel + hold + flip back
+const WAVE_TOTAL = 8;
+// 4. seeds — at most one new sprout every this many seconds; 5 slots, 4 visible at once
+const SPROUT_GAP = 1.8;
+const SPROUT_SLOTS = 5;
+const COMP_STEM = 0;
+const COMP_LEAF = 1;
+const COMP_DISC = 2;
+const COMP_RAY = 3;
 
 type OrbitControlsHandle = ComponentRef<typeof OrbitControls>;
 
@@ -95,6 +105,40 @@ export default function CameraController({
   const anchorRef = useRef(new THREE.Vector3());
   const lastPickRef = useRef({ x: -1, y: -1, t: 0 });
   const lastInteractMsRef = useRef(0);
+  const sproutRef = useRef({ next: 0, last: -100 });
+
+  // each flower's ray petals: their angle around the head (same formula as petalFrac in the
+  // shader) and the sentences they are made of
+  const petalsByFlower = useMemo(() => {
+    const A = daisy.attributes;
+    const out: Array<Array<{ frac: number; ids: number[] }>> = [];
+    const maps: Array<Map<string, { frac: number; ids: number[] }>> = [];
+    const up = new THREE.Vector3(0, 1, 0);
+    const xAx = new THREE.Vector3(1, 0, 0);
+    const r1 = new THREE.Vector3();
+    const r2 = new THREE.Vector3();
+    const d = new THREE.Vector3();
+    for (let i = 0; i < daisy.count; i++) {
+      if (Math.round(A.iMeta[i * 4]) !== COMP_RAY) continue;
+      const fi = Math.round(A.iFlower[i * 4]);
+      if (fi < 0 || fi > 8) continue;
+      const hx = A.iHinge[i * 3], hy = A.iHinge[i * 3 + 1], hz = A.iHinge[i * 3 + 2];
+      const key = `${hx.toFixed(4)},${hy.toFixed(4)},${hz.toFixed(4)}`;
+      const m = (maps[fi] ??= new Map());
+      let pt = m.get(key);
+      if (!pt) {
+        const ax = daisy.headAxes[fi].clone().normalize();
+        r1.crossVectors(ax, Math.abs(ax.y) < 0.9 ? up : xAx).normalize();
+        r2.crossVectors(ax, r1);
+        d.set(hx, hy, hz).sub(daisy.headBases[fi]);
+        pt = { frac: Math.atan2(d.dot(r2), d.dot(r1)) / (Math.PI * 2), ids: [] };
+        m.set(key, pt);
+      }
+      pt.ids.push(i);
+    }
+    maps.forEach((m, fi) => (out[fi] = m ? [...m.values()] : []));
+    return out;
+  }, [daisy]);
 
   // the GPU picker is created lazily, the first time it is needed
   const getPicker = (): WordPicker | null => {
@@ -346,17 +390,81 @@ export default function CameraController({
       down = { x: e.clientX, y: e.clientY, t: e.timeStamp };
     };
 
-    // Click (or tap) a daisy or its stem: its head's sentences scatter and drift back.
+    // Click (or tap):
+    //   white petals  -> 1. loves me, loves me not
+    //   stem / leaf   -> 3. translation wave in the clicked sentence's language
+    //   golden centre -> 4. seeds drift off and sprout a tiny daisy nearby
     const scatterAt = (clientX: number, clientY: number) => {
       const picker = ensurePicker();
       const hit = picker ? picker.pick(clientX, clientY, persp) : null;
       if (!hit) return;
-      const fi = Math.round(daisy.attributes.iFlower[hit.id * 4]);
-      if (fi < 0 || fi > 8) return; // leaves belong to no single flower
-      const starts = uniforms.uBurstStart.value as number[];
-      const now = uniforms.uTime.value;
-      if (now - starts[fi] < BURST_COOLDOWN) return;
-      starts[fi] = now;
+      const A = daisy.attributes;
+      const comp = Math.round(A.iMeta[hit.id * 4]);
+      const fi = Math.round(A.iFlower[hit.id * 4]);
+      const now = uniforms.uTime.value as number;
+
+      if (comp === COMP_RAY && fi >= 0) {
+        if (now - (uniforms.uPluckStart.value as number) < PLUCK_TOTAL) return;
+        startPluck(fi, hit.id, now);
+      } else if (comp === COMP_DISC && fi >= 0) {
+        startSprout(fi, now);
+      } else if (comp === COMP_STEM || comp === COMP_LEAF || comp >= 4) {
+        if (now - (uniforms.uWaveStart.value as number) < WAVE_TOTAL) return;
+        uniforms.uWaveStart.value = now;
+        (uniforms.uWaveOrigin.value as THREE.Vector3).copy(hit.point);
+        (uniforms.uWaveUV.value as THREE.Vector4).fromArray(A.iUV, hit.id * 4);
+        const text = daisy.phraseLookup[hit.id]?.text;
+        const entry = text ? atlas.entries.find((e) => e.text === text) : undefined;
+        uniforms.uWaveAspect.value = entry ? entry.aspect : A.iShape[hit.id * 4] / A.iShape[hit.id * 4 + 1];
+      }
+    };
+
+    const startPluck = (fi: number, clickedId: number, now: number) => {
+      const petals = petalsByFlower[fi];
+      if (!petals || petals.length < 2) return;
+      const clicked = petals.find((pt) => pt.ids.includes(clickedId));
+      const a0 = (clicked ? clicked.frac : petals[0].frac) - 0.004;
+      const fract = (x: number) => x - Math.floor(x);
+      const order = petals.map((pt) => ({ pt, a: fract(pt.frac - a0 + 1) })).sort((x, y) => x.a - y.a);
+      const keys = uniforms.uPluckA.value as THREE.Vector4[];
+      const flat = new Array(40).fill(2);
+      order.slice(0, 40).forEach((o, k) => (flat[k] = o.a));
+      keys.forEach((v, k) => v.set(flat[k * 4], flat[k * 4 + 1], flat[k * 4 + 2], flat[k * 4 + 3]));
+      // the last petal's longest sentence becomes the "loves me" that floats up
+      const last = order[Math.min(order.length, 40) - 1].pt;
+      let hero = last.ids[0];
+      for (const id of last.ids) if (daisy.attributes.iShape[id * 4] > daisy.attributes.iShape[hero * 4]) hero = id;
+      uniforms.uPluckN.value = Math.min(order.length, 40);
+      uniforms.uPluckA0.value = a0;
+      uniforms.uPluckHero.value = hero;
+      uniforms.uPluckF.value = fi;
+      uniforms.uPluckStart.value = now;
+    };
+
+    const startSprout = (fi: number, now: number) => {
+      const slots = uniforms.uSproutA.value as THREE.Vector4[];
+      const spots = uniforms.uSproutPos.value as THREE.Vector3[];
+      if (now - sproutRef.current.last < SPROUT_GAP) return;
+      sproutRef.current.last = now;
+      const k = sproutRef.current.next;
+      sproutRef.current.next = (k + 1) % SPROUT_SLOTS;
+      // the oldest sprout withers so at most four stay
+      const old = slots[(k + 1) % SPROUT_SLOTS];
+      if (old.w >= 0) old.y = Math.min(old.y, now);
+      // land on the ground on the viewer's side of the clump (so it is seen), away from the others
+      const viewAng = Math.atan2(camera.position.z, camera.position.x);
+      const spot = new THREE.Vector3();
+      for (let tries = 0; tries < 16; tries++) {
+        const ang = viewAng + (Math.random() - 0.5) * 2.0;
+        const r = 3.0 + Math.random() * 1.0;
+        spot.set(Math.cos(ang) * r, 0, Math.sin(ang) * r);
+        const clash = slots.some((s, j) => j !== k && s.w >= 0 && now - s.y < 0 && spots[j].distanceTo(spot) < 1.0);
+        if (!clash) break;
+      }
+      spots[k].copy(spot);
+      // yaw turns the little daisy's face (local +z) toward where the viewer is now
+      const yaw = Math.atan2(camera.position.x - spot.x, camera.position.z - spot.z);
+      slots[k].set(now, 1e6, yaw, fi);
     };
 
     const onPointerUp = (e: PointerEvent) => {
@@ -444,6 +552,19 @@ export default function CameraController({
         startResetToOverview();
       }
     };
+
+    // dev only: lets headless checks find what is under a screen point (never shipped in a build)
+    if (import.meta.env.DEV) {
+      (window as unknown as { __daisyPick?: unknown }).__daisyPick = (x: number, y: number) => {
+        const hit = ensurePicker()?.pick(x, y, persp);
+        if (!hit) return null;
+        return {
+          id: hit.id,
+          comp: Math.round(daisy.attributes.iMeta[hit.id * 4]),
+          flower: Math.round(daisy.attributes.iFlower[hit.id * 4]),
+        };
+      };
+    }
 
     dom.addEventListener('wheel', onWheel, { capture: true, passive: false });
     dom.addEventListener('pointerdown', onPointerDown, { capture: true });

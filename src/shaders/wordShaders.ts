@@ -29,8 +29,23 @@ const vertex = /* glsl */ `
   uniform vec4 uSeedA[32];     // screen x, y (NDC), quad height (NDC), opacity
   uniform vec3 uSeedC[32];     // the word's colour (linear)
 
-  // per-flower "scatter" start times (click a daisy: its sentences blow out and drift back)
-  uniform float uBurstStart[9];
+  // ---- click interactions (set by CameraController)
+  // 1. "loves me, loves me not": one daisy at a time sheds its ray petals in order
+  uniform int uPluckF;          // flower being plucked (-1: none)
+  uniform float uPluckStart;    // uTime when plucking began
+  uniform float uPluckA0;       // angle fraction where plucking starts (just before the clicked petal)
+  uniform int uPluckN;          // number of petals on that flower
+  uniform vec4 uPluckA[10];     // every petal's order key in [0,1); unused slots = 2.0
+  uniform int uPluckHero;       // the sentence of the last petal that floats up as "loves me"
+  // 3. translation wave: sentences flip into one language as a ring passes them
+  uniform float uWaveStart;
+  uniform vec3 uWaveOrigin;
+  uniform vec4 uWaveUV;         // atlas rect of the wave's language
+  uniform float uWaveAspect;    // its width / height
+  // 4. seeds: a disc's florets drift off as pollen and build a tiny daisy on the ground
+  uniform int uSproutSlot;      // -1 in the main pass; k in sprout pass k
+  uniform vec4 uSproutA[5];     // start time, wither time, yaw, flower (-1: unused)
+  uniform vec3 uSproutPos[5];   // where each sprout grows (on the floor)
 
   varying vec2 vUv;
   varying vec4 vRect;
@@ -46,6 +61,15 @@ const vertex = /* glsl */ `
     float c = cos(a), s = sin(a);
     return v * c + cross(k, v) * s + k * dot(k, v) * (1.0 - c);
   }
+  // a petal's angle around its head (rest pose), as a fraction of a turn; the CPU computes
+  // the very same value to decide the plucking order
+  float petalFrac(vec3 hinge, int fl) {
+    vec3 ax = normalize(uHeadAxis[fl]);
+    vec3 r1 = normalize(cross(ax, abs(ax.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+    vec3 r2 = cross(ax, r1);
+    vec3 d = hinge - uHeadBase[fl];
+    return atan(dot(d, r2), dot(d, r1)) / 6.2831853;
+  }
   mat3 rotZX(float az, float ax) {
     float cz = cos(az), sz = sin(az), cx = cos(ax), sx = sin(ax);
     return mat3(cz, sz, 0., -sz, cz, 0., 0., 0., 1.) * mat3(1., 0., 0., 0., cx, sx, 0., -sx, cx);
@@ -54,6 +78,13 @@ const vertex = /* glsl */ `
   void main() {
     float comp = iMeta.x;
     float seed = iColor.w;
+
+    // sprout pass: only this slot's flower's disc florets are drawn
+    if (uSproutSlot >= 0) {
+      vec4 sk = uSproutA[uSproutSlot];
+      bool keep = sk.w >= 0.0 && abs(iFlower.x - sk.w) < 0.5 && comp > 1.5 && comp < 2.5;
+      if (!keep) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+    }
     vUv = uv;
     vRect = iUV;
     vec2 p = position.xy;
@@ -84,8 +115,10 @@ const vertex = /* glsl */ `
 
     // ---- each head sits strictly on its own stem tip; scale starts at 0 until tip finishes
     float scale = 1.0;
+    vec3 hingeW = iHinge;   // the petal's hinge, carried through the same transforms
     if (comp > 1.5) {
       target = headCentre + budScale * (target - uHeadBase[f]);
+      hingeW = headCentre + budScale * (iHinge - uHeadBase[f]);
       scale = budScale;
     }
 
@@ -98,6 +131,7 @@ const vertex = /* glsl */ `
       sw * 0.02 * sin(uTime * 0.37 + 1.3 + iFlower.w * 1.7)
     );
     target = pivot + R * (target - pivot);
+    hingeW = pivot + R * (hingeW - pivot);
     headCentre = pivot + R * (headCentre - pivot);
     T = R * T;
     N = R * N;
@@ -125,6 +159,7 @@ const vertex = /* glsl */ `
       vec3 nodAxis = vec3(windDir.z, 0.0, -windDir.x);
       float nod = -wave * gust * 0.07 * uSway;
       target = headCentre + rotAxis(target - headCentre, nodAxis, nod);
+      hingeW = headCentre + rotAxis(hingeW - headCentre, nodAxis, nod);
       T = rotAxis(T, nodAxis, nod);
       N = rotAxis(N, nodAxis, nod);
       if (comp > 2.5 && comp < 3.5) {   // ray petals breathe
@@ -136,25 +171,77 @@ const vertex = /* glsl */ `
       target += N * lr * 0.06 * uSway * (0.4 + 0.6 * gust) * sin(uTime * 2.3 + seed * 7.0 + target.y * 1.3);
     }
     target += windOff;
+    hingeW += windOff;
 
-    // ---- scatter: a clicked daisy's sentences blow outward, tumble, and drift back one by one
-    float burst = 0.0;
-    if (comp > 1.5 && !isLeaf) {
-      float bt = uTime - uBurstStart[f];
-      if (bt >= 0.0 && bt < 6.0) {
-        float outE = 1.0 - pow(1.0 - clamp(bt / 0.45, 0.0, 1.0), 3.0);
-        float back = smoothstep(0.7 + h3 * 0.9, 2.6 + h3 * 1.6, bt);
-        burst = outE * (1.0 - back);
+    // ---- 1. loves me, loves me not: petals come off one by one (slowing down), tumble away on
+    // the wind glowing warm ("loves me") or cool ("loves me not"); the last one is always
+    // "loves me" and its sentence floats up in front of the viewer; then the petals regrow.
+    float pluckVis = 1.0, pluckGlow = 0.0, pluckTint = 0.0, heroT = -1.0;
+    if (uSproutSlot < 0 && uPluckF >= 0 && f == uPluckF && !isLeaf && comp > 2.5 && comp < 3.5) {
+      float bt = uTime - uPluckStart;
+      float ak = fract(petalFrac(iHinge, f) - uPluckA0 + 1.0);
+      int rank = 0;
+      for (int k = 0; k < 10; k++) {
+        vec4 q = uPluckA[k];
+        rank += int(q.x < ak - 1e-4) + int(q.y < ak - 1e-4) + int(q.z < ak - 1e-4) + int(q.w < ak - 1e-4);
+      }
+      bool isLast = rank >= uPluckN - 1;
+      float xr = float(rank) / float(max(uPluckN - 1, 1));
+      float tr = 0.35 + 5.2 * xr * xr + (isLast ? 0.8 : 0.0);   // the last one keeps you waiting
+      float t = bt - tr;
+      float rg0 = 10.75 + float(rank) * 0.025;                    // regrowth, petal by petal
+      float g = smoothstep(rg0, rg0 + 1.3, bt);
+      if (bt >= 0.0 && t > 0.0) {
+        if (g > 0.0) {
+          target = hingeW + (target - hingeW) * g;
+          pluckVis = g;
+          pluckGlow = 0.35 * (1.0 - g);
+        } else if (gl_InstanceID == uPluckHero) {
+          heroT = t;
+        } else {
+          float pr = fract(sin(float(rank) * 12.9898 + float(f) * 4.1) * 43758.5453);
+          vec3 radial = normalize(hingeW - headCentre + vec3(1e-4));
+          float pull = smoothstep(0.0, 0.3, t);
+          vec3 off = radial * (0.12 * pull + 0.35 * t) * max(budScale, 0.3)
+                   + windDir * 0.55 * t + windSide * 0.18 * sin(t * 3.1 + pr * 6.28)
+                   + vec3(0.0, 0.12 * t - 0.32 * t * t, 0.0);
+          vec3 tAx = normalize(vec3(pr - 0.5, 0.6, fract(pr * 7.0) - 0.5));
+          float tumble = t * (1.4 + pr * 1.8) * pull;
+          target = hingeW + rotAxis(target - hingeW, tAx, tumble) + off;
+          T = rotAxis(T, tAx, tumble);
+          N = rotAxis(N, tAx, tumble);
+          pluckVis = 1.0 - smoothstep(1.7, 2.7, t);
+          pluckGlow = 0.75 * (1.0 - smoothstep(0.0, 1.5, t));
+          pluckTint = ((uPluckN - 1 - rank) % 2 == 0) ? 1.0 : -1.0;
+        }
       }
     }
-    if (burst > 0.0) {
-      vec3 radial = normalize(target - headCentre + vec3(1e-4));
-      vec3 dir = normalize(radial + vec3(0.0, 0.55, 0.0) + (vec3(h1, h2, h3) - 0.5) * 0.9);
-      target += dir * (0.5 + 0.9 * h3) * max(budScale, 0.3) * burst;
-      float spin = burst * (h1 - 0.5) * 4.0;
-      T = rotAxis(T, radial, spin);
-      N = rotAxis(N, radial, spin);
+
+    // ---- 3. translation wave: a ring spreads from the click; each sentence it reaches flips
+    // like a card into the wave's language, holds, and flips back
+    float waveSy = 1.0, waveGlow = 0.0;
+    bool waveSwap = false;
+    float wt = uTime - uWaveStart;
+    if (uSproutSlot < 0 && wt >= 0.0 && wt < 10.0) {
+      float w = wt - distance(target, uWaveOrigin) / 2.6;
+      float hold = 1.9;
+      waveGlow = 0.85 * exp(-pow(w / 0.22, 2.0));                 // the bright crest
+      if (w > 0.0 && w < hold + 0.4) {
+        waveSy = w < 0.4 ? abs(cos(3.14159 * w / 0.4))
+               : (w > hold ? abs(cos(3.14159 * (w - hold) / 0.4)) : 1.0);
+        waveSwap = w > 0.2 && w < hold + 0.2;
+        if (waveSwap) waveGlow = max(waveGlow, 0.18);
+      }
     }
+    if (waveSwap) {
+      vRect = uWaveUV;
+      float newLen = h * uWaveAspect;
+      float fit = min(1.0, len * 1.35 / max(newLen, 1e-6));     // never much longer than its slot
+      len = newLen * fit;
+      h *= fit;
+    }
+    h *= waveSy;
+
     vec3 B = cross(N, T);
 
     // ---- the journey (as in the original rose): each sentence flies in from the nearby dark
@@ -201,7 +288,19 @@ const vertex = /* glsl */ `
     float a = settle;
     // glow while travelling, gone once merged (the glow pass and the solid boost read this)
     float fresh = local > 0.0 ? 1.0 - settle : 0.0;
-    fresh = max(fresh, burst * 0.7);   // scattered sentences shimmer while away
+    vis *= pluckVis;
+    fresh = max(fresh, max(pluckGlow, waveGlow));
+
+    // seeds: the disc glows as its pollen lifts off
+    if (uSproutSlot < 0 && comp > 1.5 && comp < 2.5 && !isLeaf) {
+      for (int k = 0; k < 5; k++) {
+        vec4 sk = uSproutA[k];
+        if (abs(sk.w - float(f)) < 0.5) {
+          float dt0 = uTime - sk.x;
+          fresh = max(fresh, 0.7 * smoothstep(0.0, 0.15, dt0) * (1.0 - smoothstep(0.3, 1.6, dt0)));
+        }
+      }
+    }
 
     // ---- seed sentence: begins as the loading-screen word, glued to the screen, then
     // peels away slowly (ease-in-out) and flies into its place on the flower
@@ -228,6 +327,108 @@ const vertex = /* glsl */ `
       fresh = (1.0 - settleS) * smoothstep(0.05, 0.5, se);
       seedMix = 1.0 - smoothstep(0.0, 0.75, se); // 1 = still looks like the loading word
     }
+    // ---- "loves me": the last petal's sentence floats up in front of the viewer, readable
+    vec3 fwdV = -vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]);
+    if (heroT >= 0.0) {
+      float D = 1.6;
+      float P00 = projectionMatrix[0][0];
+      float P11 = projectionMatrix[1][1];
+      float up = 1.0 - pow(1.0 - clamp(heroT / 1.4, 0.0, 1.0), 3.0);
+      vec3 Oh = cameraPosition + fwdV * D + camUp * ((0.12 + 0.01 * sin(uTime * 1.3)) * D / P11);
+      float hB = 0.10 * D / P11;                       // ~5% of the screen tall
+      float wB = hB * len / max(h, 1e-6);
+      float maxW = 1.5 * D / P00;
+      if (wB > maxW) { hB *= maxW / wB; wB = maxW; }
+      vec3 path = mix(target, Oh, up) + vec3(0.0, 0.35, 0.0) * sin(3.14159 * up);
+      vec3 billH = camRight * p.x * mix(len, wB, up) + camUp * p.y * mix(h, hB, up);
+      wp = path + mix(surf, billH, smoothstep(0.0, 0.5, up));
+      vis = 1.0 - smoothstep(4.0, 4.6, heroT);
+      fresh = 0.55 * (1.0 - smoothstep(3.4, 4.6, heroT));
+      pluckTint = 1.0;
+      pluckGlow = 1.0;
+    }
+
+    // ---- 4. sprout pass: pollen drifts from the disc on the wind and builds a tiny daisy
+    vec3 sproutCol = vec3(-1.0);
+    if (uSproutSlot >= 0) {
+      vec4 sk = uSproutA[uSproutSlot];
+      vec3 ground = uSproutPos[uSproutSlot];
+      float st = uTime - sk.x;
+      float r0 = fract(seed * 7.31), r1 = fract(seed * 3.77), r2 = fract(seed * 5.13), r3 = fract(seed * 9.71);
+      float Hs = 0.8;
+      vec3 hax = normalize(vec3(0.0, 1.0, 0.85));   // the little head looks toward +z (the viewer, see yaw)
+      vec3 e1 = normalize(cross(hax, vec3(0.0, 0.0, 1.0)));
+      vec3 e2 = cross(hax, e1);
+      vec3 headC = vec3(0.0, Hs, 0.04);
+      vec3 lp, lT, lN, col;
+      float maxL, hh, arrive;
+      if (r0 < 0.2) {                        // stem
+        lp = vec3(0.025 * sin(r1 * 2.6), r1 * Hs, 0.0);
+        lT = normalize(vec3(0.065 * cos(r1 * 2.6), Hs, 0.0));
+        lN = vec3(0.0, 0.0, 1.0);
+        maxL = 0.14; hh = 0.012; arrive = 1.9 + r1 * 0.7; col = vec3(0.20, 0.52, 0.30);
+      } else if (r0 < 0.3) {                 // two leaves
+        float sd = r1 < 0.5 ? -1.0 : 1.0;
+        vec3 ld = normalize(vec3(sd * 0.8, 0.65, 0.15));
+        lp = vec3(0.0, 0.16 * Hs + (sd > 0.0 ? 0.05 : 0.0), 0.0) + ld * (0.02 + r2 * 0.16)
+           + vec3(0.0, 0.03 * sin(r2 * 3.14159), (r3 - 0.5) * 0.03);
+        lT = ld;
+        lN = vec3(0.0, 0.0, 1.0);
+        maxL = 0.09; hh = 0.010; arrive = 2.5 + r2 * 0.4; col = vec3(0.24, 0.58, 0.32);
+      } else if (r0 < 0.45) {                // golden centre
+        float ra = sqrt(r1) * 0.05, aa = r2 * 6.2831853;
+        lp = headC + (e1 * cos(aa) + e2 * sin(aa)) * ra + hax * 0.012;
+        lT = e1 * cos(aa + 1.5708) + e2 * sin(aa + 1.5708);
+        lN = hax;
+        maxL = 0.035; hh = 0.006; arrive = 3.7 + r3 * 0.5; col = iColor.rgb;
+      } else {                               // twelve white petals
+        float kp = floor(r1 * 12.0);
+        float aa = kp / 12.0 * 6.2831853 + (r3 - 0.5) * 0.06;
+        vec3 rd = e1 * cos(aa) + e2 * sin(aa);
+        lp = headC + rd * (0.055 + r2 * 0.15) - hax * 0.02 * r2 * r2 + cross(hax, rd) * (r3 - 0.5) * 0.03;
+        lT = rd;
+        lN = hax;
+        maxL = 0.12; hh = 0.009; arrive = 3.0 + kp / 12.0 * 0.6 + r2 * 0.2; col = vec3(0.92, 0.93, 0.96);
+      }
+      lN = normalize(lN - dot(lN, lT) * lT);
+      // the little daisy is ~1.5 units tall (the clump is ~6)
+      float SC = 2.3;
+      lp *= SC; hh *= SC; maxL *= SC;
+      // gentle sway of the little plant, more toward its top
+      float swA = 0.05 * sin(uTime * 1.1 + sk.z * 3.0) * (lp.y / (Hs * SC));
+      lp = rotAxis(lp, vec3(0.0, 0.0, 1.0), swA);
+      lT = rotAxis(lT, vec3(0.0, 0.0, 1.0), swA);
+      lN = rotAxis(lN, vec3(0.0, 0.0, 1.0), swA);
+      // turn the plant to its own yaw
+      vec3 yAx = vec3(0.0, 1.0, 0.0);
+      lp = rotAxis(lp, yAx, sk.z);
+      lT = rotAxis(lT, yAx, sk.z);
+      lN = rotAxis(lN, yAx, sk.z);
+      vec3 P1 = ground + lp;
+
+      float L = hh * len / max(h, 1e-6);
+      if (L > maxL) { hh *= maxL / L; L = maxL; }
+
+      float launch = r3 * 0.5;
+      float l = clamp((st - launch) / max(arrive - launch, 0.3), 0.0, 1.0);
+      float ee = l * l * (3.0 - 2.0 * l);
+      vec3 P0 = target;
+      vec3 Cp = mix(P0, P1, 0.5) + vec3(0.0, 1.0 + r2 * 1.2, 0.0) + windDir * (0.2 + r1 * 0.4)
+              + windSide * (r3 - 0.5) * 1.2;
+      vec3 pp = (1.0 - ee) * (1.0 - ee) * P0 + 2.0 * (1.0 - ee) * ee * Cp + ee * ee * P1
+              + vec3(sin(st * 5.0 + seed * 30.0), cos(st * 4.3 + seed * 20.0), sin(st * 3.7 + seed * 11.0))
+                * 0.06 * sin(3.14159 * ee);
+      float settleP = smoothstep(0.65, 1.0, l);
+      vec3 surfP = lT * (p.x * L) + cross(lN, lT) * (p.y * hh);
+      vec3 billP = camRight * p.x * mix(len, L, ee) + camUp * p.y * mix(h, hh, ee);
+      float wither = smoothstep(0.0, 1.6, uTime - sk.y);
+      wp = pp + mix(billP, surfP, settleP) - vec3(0.0, 0.25 * wither, 0.0);
+      N = lN;
+      vis = step(launch, st) * smoothstep(0.0, 0.12, st - launch) * (1.0 - wither);
+      fresh = 0.9 * (1.0 - settleP);
+      a = settleP;
+      sproutCol = mix(iColor.rgb, col, smoothstep(0.4, 1.0, l));
+    }
     vWorldPos = wp;
 
     float isRay = step(2.5, comp) * step(comp, 3.5);
@@ -237,7 +438,7 @@ const vertex = /* glsl */ `
     vec3 L = normalize(vec3(0.45, 0.85, 0.55));
     float diff = abs(dot(N, L));
     float rim = pow(1.0 - abs(dot(N, V)), 3.0);
-    vec3 base = iColor.rgb;
+    vec3 base = sproutCol.x >= 0.0 ? sproutCol : iColor.rgb;
     vColor = base * (0.30 + 0.8 * diff) * vec3(1.0, 0.98, 0.95)
            + vec3(0.80, 0.88, 1.0) * rim * 0.14 * (0.3 + dot(base, vec3(0.33)))
            + base * 0.08 * max(0.0, dot(-N, L)) * isRay;
@@ -248,6 +449,9 @@ const vertex = /* glsl */ `
     // ---- anti-blowout cap for smaller white daisy heads, then interior fill in ZOOM
     vColor = min(vColor, vec3(0.9));
     vColor += iColor.rgb * 0.10 * uZoom;
+    // plucked petals: warm gold for "loves me", cool silver-blue for "loves me not"
+    if (pluckTint > 0.0) vColor = mix(vColor, vec3(1.0, 0.84, 0.5), 0.6 * pluckGlow);
+    else if (pluckTint < 0.0) vColor = mix(vColor, vec3(0.62, 0.72, 0.98), 0.5 * pluckGlow);
 
     // seed: start in the loading word's own colour/brightness, warm into the flower's colour
     if (seedIdx >= 0) {
