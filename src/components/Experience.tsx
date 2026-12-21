@@ -142,7 +142,7 @@ export default function Experience({
     const unlockControls = () => {
       if (unlockedRef.current) return;
       unlockedRef.current = true;
-      Object.assign(cam.current, { radius: 22, az: 380, el: 5, ty: 1.6, follow: 0 });
+      Object.assign(cam.current, { radius: 22, az: -340, el: 5, ty: 1.6, follow: 0 });
       onOpeningComplete();
     };
 
