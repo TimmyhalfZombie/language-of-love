@@ -257,7 +257,7 @@ export default function CameraController({
       r.startSpherical.setFromVector3(offsetScratch);
 
       const aspect = sizeRef.current.width / Math.max(1, sizeRef.current.height);
-      computeCamPosition(22, 228, 5, aspect, OVERVIEW_TARGET, endPosScratch);
+      computeCamPosition(22, 380, 5, aspect, OVERVIEW_TARGET, endPosScratch);
       offsetScratch.copy(endPosScratch).sub(OVERVIEW_TARGET);
       r.endSpherical.setFromVector3(offsetScratch);
 
