@@ -7,6 +7,10 @@ import type { ClumpData } from '../utils/daisyCoordinates';
 import type { DaisyUniforms } from '../animations/growthTimeline';
 import { getPetals } from '../utils/petals';
 
+const FOUR = new Set(['iUV', 'iShape', 'iTime', 'iColor', 'iMeta', 'iFlower']);
+// every sprout ("seeds") is drawn with about this many sentences, whatever its source disc
+const SPROUT_SENTENCES = 1800;
+
 interface TypographyDaisyProps {
   atlas: TextAtlas;
   daisy: ClumpData;
@@ -30,9 +34,8 @@ export default function TypographyDaisy({
     g.index = base.index;
     g.setAttribute('position', base.getAttribute('position'));
     g.setAttribute('uv', base.getAttribute('uv'));
-    const four = new Set(['iUV', 'iShape', 'iTime', 'iColor', 'iMeta', 'iFlower']);
     for (const [k, arr] of Object.entries(daisy.attributes)) {
-      g.setAttribute(k, new THREE.InstancedBufferAttribute(arr as Float32Array, four.has(k) ? 4 : 3));
+      g.setAttribute(k, new THREE.InstancedBufferAttribute(arr as Float32Array, FOUR.has(k) ? 4 : 3));
     }
     // which petal each ray sentence belongs to ("loves me, loves me not"), packed into the
     // unused iMeta.y (WebGL allows only 16 vertex attributes, all already in use)
@@ -75,13 +78,56 @@ export default function TypographyDaisy({
   }, [uniforms, atlas]);
   const sproutMeshes = useRef<Array<THREE.Mesh | null>>([]);
 
+  // a sprout's own geometry: one flower's disc florets, copied so there are always about
+  // SPROUT_SENTENCES of them (iMeta.y = copy index, so each copy lands somewhere else)
+  const sproutGeos = useMemo(() => new Map<number, THREE.InstancedBufferGeometry>(), [daisy]);
+  const sproutGeometry = (fi: number): THREE.InstancedBufferGeometry => {
+    const hit = sproutGeos.get(fi);
+    if (hit) return hit;
+    const A = daisy.attributes;
+    const ids: number[] = [];
+    for (let i = 0; i < daisy.count; i++) {
+      if (Math.round(A.iMeta[i * 4]) === 2 && Math.round(A.iFlower[i * 4]) === fi) ids.push(i);
+    }
+    const copies = Math.min(6, Math.max(1, Math.ceil(SPROUT_SENTENCES / Math.max(1, ids.length))));
+    const n = ids.length * copies;
+    const base = new THREE.PlaneGeometry(1, 1, 8, 1);
+    const g = new THREE.InstancedBufferGeometry();
+    g.index = base.index;
+    g.setAttribute('position', base.getAttribute('position'));
+    g.setAttribute('uv', base.getAttribute('uv'));
+    for (const [k, arr] of Object.entries(A)) {
+      const size = FOUR.has(k) ? 4 : 3;
+      const src = arr as Float32Array;
+      const out = new Float32Array(n * size);
+      let j = 0;
+      for (let c = 0; c < copies; c++) {
+        for (const i of ids) {
+          for (let q = 0; q < size; q++) out[j * size + q] = src[i * size + q];
+          if (k === 'iMeta') out[j * 4 + 1] = c;
+          j++;
+        }
+      }
+      g.setAttribute(k, new THREE.InstancedBufferAttribute(out, size));
+    }
+    g.instanceCount = n;
+    sproutGeos.set(fi, g);
+    return g;
+  };
+  useEffect(() => () => sproutGeos.forEach((g) => g.dispose()), [sproutGeos]);
+
   // draw a sprout pass only while its slot holds a sprout (or one still withering)
   useFrame(() => {
     const slots = uniforms.uSproutA.value as THREE.Vector4[];
     const now = uniforms.uTime.value as number;
     for (let k = 0; k < 5; k++) {
       const m = sproutMeshes.current[k];
-      if (m) m.visible = slots[k].w >= 0 && now - slots[k].y < 2;
+      if (!m) continue;
+      m.visible = slots[k].w >= 0 && now - slots[k].y < 2;
+      if (m.visible && m.userData.flower !== slots[k].w) {
+        m.geometry = sproutGeometry(slots[k].w);
+        m.userData.flower = slots[k].w;
+      }
     }
   });
 

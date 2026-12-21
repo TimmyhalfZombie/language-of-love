@@ -53,6 +53,7 @@ const vertex = /* glsl */ `
     float s = 1.0 - t;
     return s*s*s*B0 + 3.0*s*s*t*B1 + 3.0*s*t*t*B2 + t*t*t*B3;
   }
+  float hsh(float s, float k) { return fract(sin(s * 127.1 + k * 311.7) * 43758.5453); }
   vec3 rotAxis(vec3 v, vec3 k, float a) {   // Rodrigues: rotate v about unit axis k
     float c = cos(a), s = sin(a);
     return v * c + cross(k, v) * s + k * dot(k, v) * (1.0 - c);
@@ -66,10 +67,10 @@ const vertex = /* glsl */ `
     float comp = iMeta.x;
     float seed = iColor.w;
 
-    // sprout pass: only this slot's flower's disc florets are drawn
+    // sprout pass: its own geometry holds only that flower's disc florets (see TypographyDaisy)
     if (uSproutSlot >= 0) {
       vec4 sk = uSproutA[uSproutSlot];
-      bool keep = sk.w >= 0.0 && abs(iFlower.x - sk.w) < 0.5 && comp > 1.5 && comp < 2.5;
+      bool keep = sk.w >= 0.0 && abs(iFlower.x - sk.w) < 0.5;
       if (!keep) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
     }
     vUv = uv;
@@ -236,7 +237,7 @@ const vertex = /* glsl */ `
 
     int seedIdx = -1;
     for (int k = 0; k < 32; k++) {
-      if (k >= uSeedCount) break;
+      if (k >= uSeedCount || uSproutSlot >= 0) break;   // sprout geometry has its own instance ids
       if (uSeedInst[k] == gl_InstanceID) { seedIdx = k; break; }
     }
 
@@ -306,13 +307,17 @@ const vertex = /* glsl */ `
       fresh = (1.0 - settleS) * smoothstep(0.05, 0.5, se);
       seedMix = 1.0 - smoothstep(0.0, 0.75, se); // 1 = still looks like the loading word
     }
-    // ---- 4. sprout pass: pollen drifts from the disc on the wind and builds a tiny daisy
+    // ---- 4. sprout pass: pollen drifts from the disc on the wind and builds a tiny daisy.
+    // Each sprout has its own geometry: its flower's disc florets, copied 2-6 times (iMeta.y =
+    // copy index) so there are always ~1800 sentences — enough to draw solid little petals.
     vec3 sproutCol = vec3(-1.0);
     if (uSproutSlot >= 0) {
       vec4 sk = uSproutA[uSproutSlot];
       vec3 ground = uSproutPos[uSproutSlot];
       float st = uTime - sk.x;
-      float r0 = fract(seed * 7.31), r1 = fract(seed * 3.77), r2 = fract(seed * 5.13), r3 = fract(seed * 9.71);
+      float s2 = fract(seed + iMeta.y * 0.6180339);      // every copy gets its own randoms
+      float q0 = hsh(s2, 1.0), q1 = hsh(s2, 2.0), q2 = hsh(s2, 3.0), q3 = hsh(s2, 4.0);
+      float q4 = hsh(s2, 5.0), q5 = hsh(s2, 6.0);
       float Hs = 0.8;
       vec3 hax = normalize(vec3(0.0, 1.0, 0.85));   // the little head looks toward +z (the viewer, see yaw)
       vec3 e1 = normalize(cross(hax, vec3(0.0, 0.0, 1.0)));
@@ -320,36 +325,47 @@ const vertex = /* glsl */ `
       vec3 headC = vec3(0.0, Hs, 0.04);
       vec3 lp, lT, lN, col;
       float maxL, hh, arrive;
-      if (r0 < 0.2) {                        // stem
-        lp = vec3(0.025 * sin(r1 * 2.6), r1 * Hs, 0.0);
-        lT = normalize(vec3(0.065 * cos(r1 * 2.6), Hs, 0.0));
+      if (q0 < 0.16) {                       // stem: three strands side by side
+        float lane = floor(q2 * 3.0) - 1.0;
+        float u = q1;
+        lp = vec3(0.02 * sin(u * 2.6) + lane * 0.0055, u * Hs, (q3 - 0.5) * 0.006);
+        lT = normalize(vec3(0.052 * cos(u * 2.6), Hs, 0.0));
         lN = vec3(0.0, 0.0, 1.0);
-        maxL = 0.14; hh = 0.012; arrive = 1.9 + r1 * 0.7; col = vec3(0.20, 0.52, 0.30);
-      } else if (r0 < 0.3) {                 // two leaves
-        float sd = r1 < 0.5 ? -1.0 : 1.0;
-        vec3 ld = normalize(vec3(sd * 0.8, 0.65, 0.15));
-        lp = vec3(0.0, 0.16 * Hs + (sd > 0.0 ? 0.05 : 0.0), 0.0) + ld * (0.02 + r2 * 0.16)
-           + vec3(0.0, 0.03 * sin(r2 * 3.14159), (r3 - 0.5) * 0.03);
-        lT = ld;
+        maxL = 0.06; hh = 0.005; arrive = 1.9 + u * 0.7; col = vec3(0.20, 0.50, 0.30);
+      } else if (q0 < 0.28) {                // two leaf blades
+        float sd = q1 < 0.5 ? -1.0 : 1.0;
+        float u = q2, v = q3 * 2.0 - 1.0;
+        vec3 ld = normalize(vec3(sd * 0.85, 0.55, 0.2));
+        vec3 side = normalize(cross(ld, vec3(0.0, 0.0, 1.0)));
+        float w = 0.032 * pow(sin(3.14159 * min(u * 1.05, 1.0)), 0.8);
+        lp = vec3(0.0, Hs * (sd > 0.0 ? 0.22 : 0.15), 0.0) + ld * (0.01 + u * 0.2) + side * v * w
+           + vec3(0.0, -0.04 * u * u, 0.0);
+        lT = normalize(ld + vec3(0.0, -0.08 * u, 0.0));
         lN = vec3(0.0, 0.0, 1.0);
-        maxL = 0.09; hh = 0.010; arrive = 2.5 + r2 * 0.4; col = vec3(0.24, 0.58, 0.32);
-      } else if (r0 < 0.45) {                // golden centre
-        float ra = sqrt(r1) * 0.05, aa = r2 * 6.2831853;
-        lp = headC + (e1 * cos(aa) + e2 * sin(aa)) * ra + hax * 0.012;
+        maxL = 0.045; hh = 0.0045; arrive = 2.4 + u * 0.5; col = vec3(0.24, 0.56, 0.32);
+      } else if (q0 < 0.5) {                 // golden domed centre
+        float R = 0.042;
+        float rr = sqrt(q1) * R, aa = q2 * 6.2831853;
+        lp = headC + (e1 * cos(aa) + e2 * sin(aa)) * rr + hax * (0.014 * (1.0 - rr * rr / (R * R)) + 0.004);
         lT = e1 * cos(aa + 1.5708) + e2 * sin(aa + 1.5708);
         lN = hax;
-        maxL = 0.035; hh = 0.006; arrive = 3.7 + r3 * 0.5; col = iColor.rgb;
-      } else {                               // twelve white petals
-        float kp = floor(r1 * 12.0);
-        float aa = kp / 12.0 * 6.2831853 + (r3 - 0.5) * 0.06;
+        maxL = 0.018; hh = 0.0035; arrive = 3.6 + q3 * 0.5;
+        col = mix(iColor.rgb, vec3(0.95, 0.68, 0.12), 0.5);
+      } else {                               // sixteen filled white petals
+        float kp = floor(q1 * 16.0);
+        float aa = kp / 16.0 * 6.2831853 + 0.12 * (fract(kp * 0.37) - 0.5);
+        float u = q2, v = q3 * 2.0 - 1.0;
+        float Lp = 0.16 * (0.92 + 0.16 * fract(kp * 0.71));
         vec3 rd = e1 * cos(aa) + e2 * sin(aa);
-        lp = headC + rd * (0.055 + r2 * 0.15) - hax * 0.02 * r2 * r2 + cross(hax, rd) * (r3 - 0.5) * 0.03;
-        lT = rd;
+        vec3 side = cross(hax, rd);
+        float w = 0.019 * pow(sin(3.14159 * (0.08 + 0.92 * u)), 0.7);   // narrow base, round tip
+        lp = headC + rd * (0.045 + u * Lp) + side * v * w - hax * 0.025 * u * u;
+        lT = normalize(rd - hax * 0.05 * u);
         lN = hax;
-        maxL = 0.12; hh = 0.009; arrive = 3.0 + kp / 12.0 * 0.6 + r2 * 0.2; col = vec3(0.92, 0.93, 0.96);
+        maxL = 0.05; hh = 0.0042; arrive = 3.0 + kp / 16.0 * 0.6 + u * 0.2; col = vec3(0.93, 0.94, 0.97);
       }
       lN = normalize(lN - dot(lN, lT) * lT);
-      // the little daisy is ~1.5 units tall (the clump is ~6)
+      // the little daisy is ~1.8 units tall (the clump is ~6)
       float SC = 2.3;
       lp *= SC; hh *= SC; maxL *= SC;
       // gentle sway of the little plant, more toward its top
@@ -367,14 +383,14 @@ const vertex = /* glsl */ `
       float L = hh * len / max(h, 1e-6);
       if (L > maxL) { hh *= maxL / L; L = maxL; }
 
-      float launch = r3 * 0.5;
+      float launch = q4 * 0.5;
       float l = clamp((st - launch) / max(arrive - launch, 0.3), 0.0, 1.0);
       float ee = l * l * (3.0 - 2.0 * l);
       vec3 P0 = target;
-      vec3 Cp = mix(P0, P1, 0.5) + vec3(0.0, 1.0 + r2 * 1.2, 0.0) + windDir * (0.2 + r1 * 0.4)
-              + windSide * (r3 - 0.5) * 1.2;
+      vec3 Cp = mix(P0, P1, 0.5) + vec3(0.0, 1.0 + q5 * 1.2, 0.0) + windDir * (0.2 + q4 * 0.4)
+              + windSide * (q5 - 0.5) * 1.2;
       vec3 pp = (1.0 - ee) * (1.0 - ee) * P0 + 2.0 * (1.0 - ee) * ee * Cp + ee * ee * P1
-              + vec3(sin(st * 5.0 + seed * 30.0), cos(st * 4.3 + seed * 20.0), sin(st * 3.7 + seed * 11.0))
+              + vec3(sin(st * 5.0 + s2 * 30.0), cos(st * 4.3 + s2 * 20.0), sin(st * 3.7 + s2 * 11.0))
                 * 0.06 * sin(3.14159 * ee);
       float settleP = smoothstep(0.65, 1.0, l);
       vec3 surfP = lT * (p.x * L) + cross(lN, lT) * (p.y * hh);
