@@ -47,7 +47,7 @@ const vertex = /* glsl */ `
   varying vec4 vRect;
   varying vec3 vColor;
   varying vec3 vWorldPos;
-  varying vec4 vState; // x: vVis, y: vFresh, z: vIsRay, w: 1-based instance ID
+  varying vec4 vState; // x: vVis, y: vFresh, z: vIsRay (-1: plucked, not pickable), w: 1-based instance ID
 
   vec3 bez(float t, vec3 B0, vec3 B1, vec3 B2, vec3 B3) {
     float s = 1.0 - t;
@@ -164,11 +164,13 @@ const vertex = /* glsl */ `
     // wind, glowing warm ("loves me") or cool ("loves me not"); the last one plucked from a
     // daisy is always "loves me". Bare (or long-untouched) daisies grow their petals back.
     float pluckVis = 1.0, pluckGlow = 0.0, pluckTint = 0.0;
+    bool plucked = false;   // off the flower (falling or growing back): clicks pass through it
     // iMeta.y = petal number + 1 (flower * 40 + petal), 0 for anything that is not a ray petal
     if (uSproutSlot < 0 && iMeta.y > 0.5) {
       int pk = int(iMeta.y - 0.5);
       vec4 ps = texelFetch(uPetalTex, ivec2(pk % 40, pk / 40), 0);
       float t = uTime - ps.r;
+      plucked = ps.r > -50.0 && t >= 0.0;   // from the very instant it is clicked
       if (ps.r > -50.0 && t > 0.0) {
         float g = smoothstep(ps.b, ps.b + 1.3, uTime);
         if (g > 0.0) {
@@ -416,7 +418,7 @@ const vertex = /* glsl */ `
     }
 
     if (wp.y < 0.0) vis = 0.0;
-    vState = vec4(vis, fresh, isRay, float(gl_InstanceID + 1));
+    vState = vec4(vis, fresh, plucked ? -1.0 : isRay, float(gl_InstanceID + 1));
 
     gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
     #include <logdepthbuf_vertex>
@@ -492,7 +494,7 @@ export const pickFragment =
     #include <logdepthbuf_fragment>
     float vVis = vState.x;
     float vPickId = vState.w;
-    if (vVis < 0.002) discard;
+    if (vVis < 0.002 || vState.z < -0.5) discard;   // plucked petals: click the one behind
     float distToCam = distance(cameraPosition, vWorldPos);
     float nearFade = smoothstep(0.004, 0.015, distToCam);
     if (nearFade < 0.02) discard;

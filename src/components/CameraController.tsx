@@ -423,11 +423,23 @@ export default function CameraController({
       slots[k].set(now, 1e6, yaw, fi);
     };
 
+    // a petal plucked a moment ago: a following double-click is two plucks, not a zoom
+    let lastPluckMs = -1e9;
+
     const onPointerUp = (e: PointerEvent) => {
       const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
       if (moved > CLICK_MOVE_PX || e.timeStamp - down.t > CLICK_MAX_MS) return;
       const x = e.clientX;
       const y = e.clientY;
+      // petals respond at once (no double-click wait), so they can be plucked in quick succession
+      const picker = ensurePicker();
+      const hit = picker ? picker.pick(x, y, persp) : null;
+      if (hit && Math.round(daisy.attributes.iMeta[hit.id * 4]) === COMP_RAY) {
+        const petal = petalInfo.petalOf[hit.id];
+        if (petal >= 0) petalState.pluck(petal, uniforms.uTime.value as number);
+        lastPluckMs = performance.now();
+        return;
+      }
       const id = window.setTimeout(() => {
         clickTimers.delete(id);
         scatterAt(x, y);
@@ -494,6 +506,7 @@ export default function CameraController({
     const onDblClick = (e: MouseEvent) => {
       clearClicks();
       markInteract();
+      if (performance.now() - lastPluckMs < 700) return; // that was quick petal plucking
       const hit = aimAt(e.clientX, e.clientY, true);
       if (hit === null) {
         startResetToOverview();
