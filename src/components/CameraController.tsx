@@ -35,9 +35,8 @@ const CLICK_DELAY_MS = 300;
 // 1. loves me / loves me not — each click plucks the clicked petal (see utils/petals)
 // 3. translation wave — ring travel + hold + flip back
 const WAVE_TOTAL = 8;
-// 4. seeds — at most one new sprout every this many seconds; 5 slots, 4 visible at once
+// 4. seeds — at most one new third of the ring every this many seconds
 const SPROUT_GAP = 1.8;
-const SPROUT_SLOTS = 5;
 const COMP_STEM = 0;
 const COMP_LEAF = 1;
 const COMP_DISC = 2;
@@ -105,7 +104,7 @@ export default function CameraController({
   const anchorRef = useRef(new THREE.Vector3());
   const lastPickRef = useRef({ x: -1, y: -1, t: 0 });
   const lastInteractMsRef = useRef(0);
-  const sproutRef = useRef({ next: 0, last: -100 });
+  const sproutRef = useRef({ count: 0, last: -100, arcBase: 0 });
 
   // "loves me, loves me not": which petals are plucked, and their regrowth
   const petalInfo = useMemo(() => getPetals(daisy), [daisy]);
@@ -397,30 +396,28 @@ export default function CameraController({
       }
     };
 
+    // Each golden-centre click grows a third of a ring of baby daisies around the clump; three
+    // clicks close the ring. Later clicks renew the oldest third (it withers, a new one grows).
     const startSprout = (fi: number, now: number) => {
       const slots = uniforms.uSproutA.value as THREE.Vector4[];
       const spots = uniforms.uSproutPos.value as THREE.Vector3[];
-      if (now - sproutRef.current.last < SPROUT_GAP) return;
-      sproutRef.current.last = now;
-      const k = sproutRef.current.next;
-      sproutRef.current.next = (k + 1) % SPROUT_SLOTS;
-      // the oldest sprout withers so at most four stay
-      const old = slots[(k + 1) % SPROUT_SLOTS];
-      if (old.w >= 0) old.y = Math.min(old.y, now);
-      // land on the ground on the viewer's side of the clump (so it is seen), away from the others
-      const viewAng = Math.atan2(camera.position.z, camera.position.x);
-      const spot = new THREE.Vector3();
-      for (let tries = 0; tries < 16; tries++) {
-        const ang = viewAng + (Math.random() - 0.5) * 1.3 * (1 + tries * 0.1);
-        const r = 3.4 + Math.random() * 1.0;   // the patch is ~1 wide; clear of the leaf bed
-        spot.set(Math.cos(ang) * r, 0, Math.sin(ang) * r);
-        const clash = slots.some((s, j) => j !== k && s.w >= 0 && now - s.y < 0 && spots[j].distanceTo(spot) < 1.6);
-        if (!clash) break;
-      }
-      spots[k].copy(spot);
-      // yaw turns the little daisy's face (local +z) toward where the viewer is now
-      const yaw = Math.atan2(camera.position.x - spot.x, camera.position.z - spot.z);
-      slots[k].set(now, 1e6, yaw, fi);
+      const sp = sproutRef.current;
+      if (now - sp.last < SPROUT_GAP) return;
+      sp.last = now;
+      // the first third is on the viewer's side, the next two continue around
+      if (sp.count === 0) sp.arcBase = Math.atan2(camera.position.z, camera.position.x);
+      const arcAng = sp.arcBase + (sp.count % 3) * ((Math.PI * 2) / 3);
+      sp.count++;
+      const same = (x: number, y: number) => Math.abs(Math.atan2(Math.sin(x - y), Math.cos(x - y))) < 0.05;
+      // this third already has flowers: they wither as the new ones come up
+      slots.forEach((s) => {
+        if (s.w >= 0 && s.y > now && same(s.z, arcAng)) s.y = now;
+      });
+      // a free slot (never used, or withered and gone)
+      let k = slots.findIndex((s) => s.w < 0 || now - s.y > 2);
+      if (k < 0) k = 0;
+      spots[k].set(0, 0, 0);
+      slots[k].set(now, 1e6, arcAng, fi);
     };
 
     // a petal plucked a moment ago: a following double-click is two plucks, not a zoom
