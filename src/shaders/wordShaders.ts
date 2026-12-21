@@ -40,8 +40,8 @@ const vertex = /* glsl */ `
   uniform float uWaveAspect;    // its width / height
   // 4. seeds: a disc's florets drift off as pollen and build a tiny daisy on the ground
   uniform int uSproutSlot;      // -1 in the main pass; k in sprout pass k
-  uniform vec4 uSproutA[5];     // start time, wither time, yaw, flower (-1: unused)
-  uniform vec3 uSproutPos[5];   // where each sprout grows (on the floor)
+  uniform vec4 uSproutA[12];     // start time, wither time, yaw, flower (-1: unused)
+  uniform vec3 uSproutPos[12];  // clump centre on the floor (x, z); y = which ring (0 inner, 1, 2, ... further out)
 
   varying vec2 vUv;
   varying vec4 vRect;
@@ -273,7 +273,7 @@ const vertex = /* glsl */ `
 
     // seeds: the disc glows as its pollen lifts off
     if (uSproutSlot < 0 && comp > 1.5 && comp < 2.5 && !isLeaf) {
-      for (int k = 0; k < 5; k++) {
+      for (int k = 0; k < 12; k++) {
         vec4 sk = uSproutA[k];
         if (abs(sk.w - float(f)) < 0.5) {
           float dt0 = uTime - sk.x;
@@ -316,7 +316,9 @@ const vertex = /* glsl */ `
     vec3 sproutCol = vec3(-1.0);
     if (uSproutSlot >= 0) {
       vec4 sk = uSproutA[uSproutSlot];          // start, wither time, arc centre angle, flower
-      vec3 centre = uSproutPos[uSproutSlot];    // the clump's centre on the ground
+      vec3 sp3 = uSproutPos[uSproutSlot];
+      vec3 centre = vec3(sp3.x, 0.0, sp3.z);    // the clump's centre on the ground
+      float ring = sp3.y;                       // each new ring grows a little further out
       float st = uTime - sk.x;
       float s2 = fract(seed + iMeta.y * 0.6180339);      // every copy gets its own randoms
       float q0 = hsh(s2, 1.0), q1 = hsh(s2, 2.0), q2 = hsh(s2, 3.0), q3 = hsh(s2, 4.0);
@@ -331,12 +333,19 @@ const vertex = /* glsl */ `
       float bs = sk.x * 0.53 + kb * 1.37;
       float ua = clamp((grp + 0.5 + (hsh(gs, 1.0) - 0.5) * 0.5) / nG, 0.0, 1.0);
       float ang = sk.z + (ua - 0.5) * 2.0944;
-      float ringR = 3.05 + 0.8 * hsh(gs, 2.0);
+      float ringR = 3.05 + ring * 1.0 + 0.8 * hsh(gs, 2.0);
       vec3 gC = centre + vec3(cos(ang), 0.0, sin(ang)) * ringR;
       float ba = hsh(bs, 1.0) * 6.2831853, br = sqrt(hsh(bs, 2.0)) * (0.42 + 0.25 * hsh(gs, 3.0));   // groups overlap into one band
       vec3 base = gC + vec3(cos(ba) * br, 0.0, sin(ba) * br);
       float sz = 0.6 + 0.85 * pow(hsh(bs, 3.0), 1.3);    // small ones and big ones
-      float H = 0.9 * sz;
+      // older rings stretch a little each time pollen lands in a newer ring (about 3% per
+      // click, eased in as the new babies come up), so the first ring always stands tallest
+      float taller = 0.0;
+      for (int j = 0; j < 12; j++) {
+        vec4 sj = uSproutA[j];
+        if (sj.w >= 0.0 && uSproutPos[j].y > ring + 0.5) taller += 0.03 * smoothstep(sj.x + 3.5, sj.x + 7.0, uTime);
+      }
+      float H = 0.9 * sz * (1.0 + taller);
       vec3 outw = normalize(vec3(base.x - centre.x, 0.0, base.z - centre.z) + vec3(1e-4, 0.0, 0.0));
       vec3 sideW = vec3(-outw.z, 0.0, outw.x);
       vec3 bendDir = normalize(outw * 0.8 + sideW * (hsh(bs, 4.0) - 0.5) * 1.4);

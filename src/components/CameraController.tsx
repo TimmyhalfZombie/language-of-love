@@ -400,26 +400,22 @@ export default function CameraController({
     };
 
     // Each golden-centre click grows a third of a ring of baby daisies around the clump; three
-    // clicks close the ring. Later clicks renew the oldest third (it withers, a new one grows).
+    // clicks close a ring, and later clicks keep adding: the next ring grows further out (turned
+    // 60 degrees so the seams never line up). Nothing withers. Up to 12 clicks (4 rings).
     const startSprout = (fi: number, now: number) => {
       const slots = uniforms.uSproutA.value as THREE.Vector4[];
       const spots = uniforms.uSproutPos.value as THREE.Vector3[];
       const sp = sproutRef.current;
       if (now - sp.last < SPROUT_GAP) return;
+      const k = slots.findIndex((s) => s.w < 0);
+      if (k < 0) return; // every slot holds flowers
       sp.last = now;
       // the first third is on the viewer's side, the next two continue around
       if (sp.count === 0) sp.arcBase = Math.atan2(camera.position.z, camera.position.x);
-      const arcAng = sp.arcBase + (sp.count % 3) * ((Math.PI * 2) / 3);
+      const ring = Math.floor(sp.count / 3);
+      const arcAng = sp.arcBase + (sp.count % 3) * ((Math.PI * 2) / 3) + ring * (Math.PI / 3);
       sp.count++;
-      const same = (x: number, y: number) => Math.abs(Math.atan2(Math.sin(x - y), Math.cos(x - y))) < 0.05;
-      // this third already has flowers: they wither as the new ones come up
-      slots.forEach((s) => {
-        if (s.w >= 0 && s.y > now && same(s.z, arcAng)) s.y = now;
-      });
-      // a free slot (never used, or withered and gone)
-      let k = slots.findIndex((s) => s.w < 0 || now - s.y > 2);
-      if (k < 0) k = 0;
-      spots[k].set(0, 0, 0);
+      spots[k].set(0, ring, 0);
       slots[k].set(now, 1e6, arcAng, fi);
     };
 

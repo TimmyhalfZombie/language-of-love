@@ -65,7 +65,7 @@ export default function TypographyDaisy({
       uMap: { value: atlas.texture },
       uAtlasSize: { value: new THREE.Vector2(atlas.canvas.width, atlas.canvas.height) },
     };
-    return Array.from({ length: 5 }, (_, k) =>
+    return Array.from({ length: 12 }, (_, k) =>
       new THREE.ShaderMaterial({
         uniforms: { ...base, uSproutSlot: { value: k } },
         vertexShader: solidVertex,
@@ -121,7 +121,7 @@ export default function TypographyDaisy({
   useFrame(() => {
     const slots = uniforms.uSproutA.value as THREE.Vector4[];
     const now = uniforms.uTime.value as number;
-    for (let k = 0; k < 5; k++) {
+    for (let k = 0; k < 12; k++) {
       const m = sproutMeshes.current[k];
       if (!m) continue;
       m.visible = slots[k].w >= 0 && now - slots[k].y < 2;

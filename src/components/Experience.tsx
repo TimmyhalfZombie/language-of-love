@@ -117,8 +117,8 @@ export default function Experience({
       uWaveUV: { value: new THREE.Vector4() },
       uWaveAspect: { value: 1 },
       uSproutSlot: { value: -1 },
-      uSproutA: { value: Array.from({ length: 5 }, () => new THREE.Vector4(-100, 1e6, 0, -1)) },
-      uSproutPos: { value: Array.from({ length: 5 }, () => new THREE.Vector3()) },
+      uSproutA: { value: Array.from({ length: 12 }, () => new THREE.Vector4(-100, 1e6, 0, -1)) },
+      uSproutPos: { value: Array.from({ length: 12 }, () => new THREE.Vector3()) },
     };
   }, [daisy]);
 
