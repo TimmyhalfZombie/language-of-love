@@ -309,7 +309,7 @@ const vertex = /* glsl */ `
     }
     // ---- 4. seeds: pollen floats down from the clicked disc, drifting out on a breeze, and a
     // third of a ring of baby daisies grows around the base of the clump (three clicks close
-    // the ring): ~36 babies in 12 overlapping groups, very different sizes, some still buds; in each,
+    // the ring): ~64 babies in 16 overlapping groups, very different sizes, some still buds; in each,
     // the stem pushes out of the soil, two leaves unfurl, a bud appears on top and opens.
     // Each sprout pass has its own geometry: the flower's disc florets copied many times
     // (iMeta.y = copy index), so every little flower is solid.
@@ -324,18 +324,18 @@ const vertex = /* glsl */ `
       vec3 up = vec3(0.0, 1.0, 0.0);
 
       // which baby, which group, and where along this third of the ring
-      float nB = 36.0, nG = 12.0;
+      float nB = 64.0, nG = 16.0;
       float kb = floor(q6 * nB);
       float grp = floor(kb * nG / nB);
       float gs = sk.x * 0.37 + grp * 2.17;
       float bs = sk.x * 0.53 + kb * 1.37;
       float ua = clamp((grp + 0.5 + (hsh(gs, 1.0) - 0.5) * 0.5) / nG, 0.0, 1.0);
       float ang = sk.z + (ua - 0.5) * 2.0944;
-      float ringR = 3.25 + 0.45 * hsh(gs, 2.0);
+      float ringR = 3.05 + 0.8 * hsh(gs, 2.0);
       vec3 gC = centre + vec3(cos(ang), 0.0, sin(ang)) * ringR;
-      float ba = hsh(bs, 1.0) * 6.2831853, br = sqrt(hsh(bs, 2.0)) * (0.3 + 0.2 * hsh(gs, 3.0));   // groups overlap into one band
+      float ba = hsh(bs, 1.0) * 6.2831853, br = sqrt(hsh(bs, 2.0)) * (0.42 + 0.25 * hsh(gs, 3.0));   // groups overlap into one band
       vec3 base = gC + vec3(cos(ba) * br, 0.0, sin(ba) * br);
-      float sz = 0.55 + 0.8 * pow(hsh(bs, 3.0), 1.4);    // small ones and big ones
+      float sz = 0.6 + 0.85 * pow(hsh(bs, 3.0), 1.3);    // small ones and big ones
       float H = 0.9 * sz;
       vec3 outw = normalize(vec3(base.x - centre.x, 0.0, base.z - centre.z) + vec3(1e-4, 0.0, 0.0));
       vec3 sideW = vec3(-outw.z, 0.0, outw.x);
@@ -357,47 +357,47 @@ const vertex = /* glsl */ `
       vec3 headC = base + bendDir * (bend * Hc) + up * Hc;
       vec3 lp, lT, lN, col;
       float maxL, hh, part;                                  // part: 0 stem, 1 leaf, 2 head
-      if (q0 < 0.16) {                                       // stem: two strands
-        float lane = q2 < 0.5 ? -1.0 : 1.0;
+      if (q0 < 0.16) {                                       // stem: three strands
+        float lane = floor(q2 * 3.0) - 1.0;
         float u = q1;
-        lp = base + bendDir * (bend * Hc * u * u) + up * (u * Hc) + sideW * (lane * 0.005 * sz);
+        lp = base + bendDir * (bend * Hc * u * u) + up * (u * Hc) + sideW * (lane * 0.008 * sz);
         lT = normalize(bendDir * (2.0 * bend * u) + up);
         lN = outw;
-        maxL = 0.045 * sz; hh = 0.0065 * sz; col = vec3(0.20, 0.50, 0.30); part = 0.0;
+        maxL = 0.045 * sz; hh = 0.01 * sz; col = vec3(0.20, 0.50, 0.30); part = 0.0;
       } else if (q0 < 0.26) {                                // two leaves unfurling from the stem
         float sd = q1 < 0.5 ? -1.0 : 1.0;
         float u = q2, v = q3 * 2.0 - 1.0;
         vec3 ldOpen = normalize(sideW * (sd * 0.85) + up * 0.6 + outw * 0.25);
         vec3 ld = normalize(mix(up + sideW * (sd * 0.05), ldOpen, gL));
         vec3 across = normalize(cross(ld, outw));
-        float Ll = 0.15 * sz * gL;
-        float w = 0.022 * sz * gL * pow(sin(3.14159 * min(u * 1.05, 1.0)), 0.8);
+        float Ll = 0.18 * sz * gL;
+        float w = 0.034 * sz * gL * pow(sin(3.14159 * min(u * 1.05, 1.0)), 0.8);
         float y0 = H * (sd > 0.0 ? 0.24 : 0.15) * gS;
         lp = base + bendDir * (bend * y0 * y0 / max(H, 0.1)) + up * y0 + ld * (0.008 + u * Ll)
            + across * (v * w) - up * (0.03 * sz * u * u * gL);
         lT = normalize(ld - up * (0.08 * u * gL));
         lN = outw;
-        maxL = 0.035 * sz; hh = 0.006 * sz; col = vec3(0.24, 0.56, 0.32); part = 1.0;
+        maxL = 0.035 * sz; hh = 0.008 * sz; col = vec3(0.24, 0.56, 0.32); part = 1.0;
       } else if (q0 < 0.44) {                                // golden centre
-        float R = 0.028 * sz * gB * mix(0.6, 1.0, gO);
+        float R = 0.036 * sz * gB * mix(0.6, 1.0, gO);
         float rr = sqrt(q1) * R, aa = q2 * 6.2831853;
         lp = headC + (e1 * cos(aa) + e2 * sin(aa)) * rr + hax * ((0.01 * (1.0 - q1) + 0.003) * sz * gB);
         lT = e1 * cos(aa + 1.5708) + e2 * sin(aa + 1.5708);
         lN = hax;
-        maxL = 0.014 * sz; hh = 0.005 * sz; col = mix(iColor.rgb, vec3(0.95, 0.68, 0.12), 0.5); part = 2.0;
-      } else {                                               // 13 white petals, closed bud -> open
-        float kp = floor(q1 * 13.0);
-        float aa = kp / 13.0 * 6.2831853 + 0.16 * (fract(kp * 0.37) - 0.5);
+        maxL = 0.016 * sz; hh = 0.0065 * sz; col = mix(iColor.rgb, vec3(0.95, 0.68, 0.12), 0.5); part = 2.0;
+      } else {                                               // 16 white petals, closed bud -> open
+        float kp = floor(q1 * 16.0);
+        float aa = kp / 16.0 * 6.2831853 + 0.16 * (fract(kp * 0.37) - 0.5);
         float u = q2, v = q3 * 2.0 - 1.0;
-        float Lp = 0.1 * sz * (0.9 + 0.2 * fract(kp * 0.71)) * gB * mix(0.45, 1.0, gO);
+        float Lp = 0.12 * sz * (0.9 + 0.2 * fract(kp * 0.71)) * gB * mix(0.45, 1.0, gO);
         vec3 rdOpen = e1 * cos(aa) + e2 * sin(aa);
         vec3 rd = normalize(mix(hax + rdOpen * 0.15, rdOpen - hax * 0.08, gO));   // folded up in the bud
         vec3 side = normalize(cross(hax, rdOpen));
-        float w = 0.014 * sz * mix(0.45, 1.0, gO) * pow(sin(3.14159 * (0.08 + 0.92 * u)), 0.7);
+        float w = 0.022 * sz * mix(0.45, 1.0, gO) * pow(sin(3.14159 * (0.08 + 0.92 * u)), 0.7);
         lp = headC + rd * (0.03 * sz * gB + u * Lp) + side * (v * w);
         lT = rd;
         lN = normalize(mix(side, hax, gO));
-        maxL = 0.035 * sz; hh = 0.0065 * sz; col = vec3(0.93, 0.94, 0.97); part = 2.0;
+        maxL = 0.035 * sz; hh = 0.009 * sz; col = vec3(0.93, 0.94, 0.97); part = 2.0;
       }
       lN = normalize(lN - dot(lN, lT) * lT);
       // gentle sway once open, more toward the top

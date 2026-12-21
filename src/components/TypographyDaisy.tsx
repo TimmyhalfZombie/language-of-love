@@ -10,7 +10,7 @@ import { getPetals } from '../utils/petals';
 const FOUR = new Set(['iUV', 'iShape', 'iTime', 'iColor', 'iMeta', 'iFlower']);
 // every third of the baby-daisy ring ("seeds": ~36 little flowers) is drawn with about this
 // many sentences, whatever its source disc
-const SPROUT_SENTENCES = 9000;
+const SPROUT_SENTENCES = 15000;
 
 interface TypographyDaisyProps {
   atlas: TextAtlas;
@@ -90,7 +90,7 @@ export default function TypographyDaisy({
     for (let i = 0; i < daisy.count; i++) {
       if (Math.round(A.iMeta[i * 4]) === 2 && Math.round(A.iFlower[i * 4]) === fi) ids.push(i);
     }
-    const copies = Math.min(60, Math.max(1, Math.ceil(SPROUT_SENTENCES / Math.max(1, ids.length))));
+    const copies = Math.min(100, Math.max(1, Math.ceil(SPROUT_SENTENCES / Math.max(1, ids.length))));
     const n = ids.length * copies;
     const base = new THREE.PlaneGeometry(1, 1, 8, 1);
     const g = new THREE.InstancedBufferGeometry();
