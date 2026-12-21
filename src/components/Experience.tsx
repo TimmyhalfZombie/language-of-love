@@ -15,6 +15,7 @@ import ReflectiveFloor from './ReflectiveFloor';
 import ParticleSystem from './ParticleSystem';
 import CameraController from './CameraController';
 import type { SeedWord } from './LoadingWords';
+import { createPetalTexture } from '../utils/petals';
 
 const MAX_SEEDS = 32; // must match uSeedInst[32] in wordShaders
 // loading words become stem/leaf sentences that land in this window, so each one has a
@@ -109,12 +110,27 @@ export default function Experience({
       uSeedInst: { value: new Array(MAX_SEEDS).fill(-1) },
       uSeedA: { value: Array.from({ length: MAX_SEEDS }, () => new THREE.Vector4()) },
       uSeedC: { value: Array.from({ length: MAX_SEEDS }, () => new THREE.Vector3()) },
+      // click interactions (see CameraController and wordShaders)
+      uPetalTex: { value: createPetalTexture() },
+      uWaveStart: { value: -100 },
+      uWaveOrigin: { value: new THREE.Vector3() },
+      uWaveUV: { value: new THREE.Vector4() },
+      uWaveAspect: { value: 1 },
+      uSproutSlot: { value: -1 },
+      uSproutA: { value: Array.from({ length: 5 }, () => new THREE.Vector4(-100, 1e6, 0, -1)) },
+      uSproutPos: { value: Array.from({ length: 5 }, () => new THREE.Vector3()) },
     };
   }, [daisy]);
 
+  // dev only: lets headless checks step the animation clock (never shipped in a build)
+  useLayoutEffect(() => {
+    if (!import.meta.env.DEV) return;
+    (window as unknown as { __daisyUniforms?: DaisyUniforms }).__daisyUniforms = uniforms;
+  }, [uniforms]);
+
   const cam = useRef<CameraState>({
     radius: 6.5,
-    az: 20,
+    az: 70,
     el: 10,
     follow: 1,
     ty: 1.2,
@@ -126,7 +142,7 @@ export default function Experience({
     const unlockControls = () => {
       if (unlockedRef.current) return;
       unlockedRef.current = true;
-      Object.assign(cam.current, { radius: 22, az: 228, el: 5, ty: 1.6, follow: 0 });
+      Object.assign(cam.current, { radius: 22, az: 0, el: 5, ty: 3.2, follow: 0 });
       onOpeningComplete();
     };
 

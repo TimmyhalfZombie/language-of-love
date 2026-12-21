@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import type { ClumpData } from '../utils/daisyCoordinates';
 import type { TextAtlas } from '../utils/textAtlas';
 import { WordPicker, type PickHit } from '../utils/wordPicker';
+import { getPetals, PetalState } from '../utils/petals';
 import type { CameraState, DaisyUniforms } from '../animations/growthTimeline';
 
 const DEG = Math.PI / 180;
@@ -22,9 +23,26 @@ const MAX_DIST = 30;
 // so the view never drifts away from the point being zoomed into.
 const AUTO_ROTATE_MIN_DIST = 12;
 const AUTO_ROTATE_IDLE_MS = 4000;
+// the idle drift swings to and fro in front of the flowers and never shows their backs
+const IDLE_SWING_RAD = 0.7;
 // Re-pick the surface under the cursor at most this often while the wheel keeps spinning.
 const REPICK_MS = 120;
 const REPICK_PX = 3;
+// A click is a press that barely moved and was quick; it waits a moment so a double-click
+// (zoom in) does not also scatter the flower.
+const CLICK_MOVE_PX = 6;
+const CLICK_MAX_MS = 400;
+const CLICK_DELAY_MS = 300;
+// Click interactions (timings must match wordShaders):
+// 1. loves me / loves me not — each click plucks the clicked petal (see utils/petals)
+// 3. translation wave — ring travel + hold + flip back
+const WAVE_TOTAL = 8;
+// 4. seeds — at most one new third of the ring every this many seconds
+const SPROUT_GAP = 1.8;
+const COMP_STEM = 0;
+const COMP_LEAF = 1;
+const COMP_DISC = 2;
+const COMP_RAY = 3;
 
 type OrbitControlsHandle = ComponentRef<typeof OrbitControls>;
 
@@ -88,6 +106,23 @@ export default function CameraController({
   const anchorRef = useRef(new THREE.Vector3());
   const lastPickRef = useRef({ x: -1, y: -1, t: 0 });
   const lastInteractMsRef = useRef(0);
+  const swingDirRef = useRef(1);
+  const sproutRef = useRef({ count: 0, last: -100, arcBase: 0 });
+
+  // "loves me, loves me not": which petals are plucked, and their regrowth
+  const petalInfo = useMemo(() => getPetals(daisy), [daisy]);
+  const petalState = useMemo(
+    () => new PetalState(uniforms.uPetalTex.value as THREE.DataTexture, petalInfo),
+    [uniforms, petalInfo]
+  );
+
+  // the GPU picker is created lazily, the first time it is needed
+  const getPicker = (): WordPicker | null => {
+    if (!pickerRef.current && geometryRef.current) {
+      pickerRef.current = new WordPicker(gl, geometryRef.current, uniforms, atlas, daisy.count);
+    }
+    return pickerRef.current;
+  };
 
   const resetAnimRef = useRef({
     active: false,
@@ -208,12 +243,7 @@ export default function CameraController({
     const dom = gl.domElement;
     const persp = camera as THREE.PerspectiveCamera;
 
-    const ensurePicker = (): WordPicker | null => {
-      if (!pickerRef.current && geometryRef.current) {
-        pickerRef.current = new WordPicker(gl, geometryRef.current, uniforms, atlas, daisy.count);
-      }
-      return pickerRef.current;
-    };
+    const ensurePicker = getPicker;
 
     const startResetToOverview = () => {
       const ctrl = controlsRef.current;
@@ -230,7 +260,7 @@ export default function CameraController({
       r.startSpherical.setFromVector3(offsetScratch);
 
       const aspect = sizeRef.current.width / Math.max(1, sizeRef.current.height);
-      computeCamPosition(22, 228, 5, aspect, OVERVIEW_TARGET, endPosScratch);
+      computeCamPosition(22, 0, 5, aspect, OVERVIEW_TARGET, endPosScratch);
       offsetScratch.copy(endPosScratch).sub(OVERVIEW_TARGET);
       r.endSpherical.setFromVector3(offsetScratch);
 
@@ -327,9 +357,94 @@ export default function CameraController({
       }
     };
 
-    const onPointerDown = () => {
+    let down = { x: 0, y: 0, t: 0 };
+    const clickTimers = new Set<number>();
+    const clearClicks = () => {
+      clickTimers.forEach((id) => window.clearTimeout(id));
+      clickTimers.clear();
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
       markInteract();
       recenterActiveRef.current = false;
+      down = { x: e.clientX, y: e.clientY, t: e.timeStamp };
+    };
+
+    // Click (or tap):
+    //   white petals  -> 1. loves me, loves me not
+    //   stem / leaf   -> 3. translation wave in the clicked sentence's language
+    //   golden centre -> 4. seeds drift off and sprout a tiny daisy nearby
+    const scatterAt = (clientX: number, clientY: number) => {
+      const picker = ensurePicker();
+      const hit = picker ? picker.pick(clientX, clientY, persp) : null;
+      if (!hit) return;
+      const A = daisy.attributes;
+      const comp = Math.round(A.iMeta[hit.id * 4]);
+      const fi = Math.round(A.iFlower[hit.id * 4]);
+      const now = uniforms.uTime.value as number;
+
+      if (comp === COMP_RAY && fi >= 0) {
+        const petal = petalInfo.petalOf[hit.id];
+        if (petal >= 0) petalState.pluck(petal, now);   // just this one petal
+      } else if (comp === COMP_DISC && fi >= 0) {
+        startSprout(fi, now);
+      } else if (comp === COMP_STEM || comp === COMP_LEAF || comp >= 4) {
+        if (now - (uniforms.uWaveStart.value as number) < WAVE_TOTAL) return;
+        uniforms.uWaveStart.value = now;
+        (uniforms.uWaveOrigin.value as THREE.Vector3).copy(hit.point);
+        (uniforms.uWaveUV.value as THREE.Vector4).fromArray(A.iUV, hit.id * 4);
+        const text = daisy.phraseLookup[hit.id]?.text;
+        const entry = text ? atlas.entries.find((e) => e.text === text) : undefined;
+        uniforms.uWaveAspect.value = entry ? entry.aspect : A.iShape[hit.id * 4] / A.iShape[hit.id * 4 + 1];
+      }
+    };
+
+    // Each golden-centre click grows a third of a ring of baby daisies around the clump; three
+    // clicks close the ring. Later clicks renew the oldest third (it withers, a new one grows).
+    const startSprout = (fi: number, now: number) => {
+      const slots = uniforms.uSproutA.value as THREE.Vector4[];
+      const spots = uniforms.uSproutPos.value as THREE.Vector3[];
+      const sp = sproutRef.current;
+      if (now - sp.last < SPROUT_GAP) return;
+      sp.last = now;
+      // the first third is on the viewer's side, the next two continue around
+      if (sp.count === 0) sp.arcBase = Math.atan2(camera.position.z, camera.position.x);
+      const arcAng = sp.arcBase + (sp.count % 3) * ((Math.PI * 2) / 3);
+      sp.count++;
+      const same = (x: number, y: number) => Math.abs(Math.atan2(Math.sin(x - y), Math.cos(x - y))) < 0.05;
+      // this third already has flowers: they wither as the new ones come up
+      slots.forEach((s) => {
+        if (s.w >= 0 && s.y > now && same(s.z, arcAng)) s.y = now;
+      });
+      // a free slot (never used, or withered and gone)
+      let k = slots.findIndex((s) => s.w < 0 || now - s.y > 2);
+      if (k < 0) k = 0;
+      spots[k].set(0, 0, 0);
+      slots[k].set(now, 1e6, arcAng, fi);
+    };
+
+    // a petal plucked a moment ago: a following double-click is two plucks, not a zoom
+    let lastPluckMs = -1e9;
+
+    const onPointerUp = (e: PointerEvent) => {
+      const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+      if (moved > CLICK_MOVE_PX || e.timeStamp - down.t > CLICK_MAX_MS) return;
+      const x = e.clientX;
+      const y = e.clientY;
+      // petals respond at once (no double-click wait), so they can be plucked in quick succession
+      const picker = ensurePicker();
+      const hit = picker ? picker.pick(x, y, persp) : null;
+      if (hit && Math.round(daisy.attributes.iMeta[hit.id * 4]) === COMP_RAY) {
+        const petal = petalInfo.petalOf[hit.id];
+        if (petal >= 0) petalState.pluck(petal, uniforms.uTime.value as number);
+        lastPluckMs = performance.now();
+        return;
+      }
+      const id = window.setTimeout(() => {
+        clickTimers.delete(id);
+        scatterAt(x, y);
+      }, CLICK_DELAY_MS);
+      clickTimers.add(id);
     };
 
     // 2-finger pinch: same zoom-to-point, anchored at the pinch midpoint
@@ -389,7 +504,9 @@ export default function CameraController({
     // Double-click a sentence: glide straight in to it, stopping at the readable limit.
     // Double-click empty background: glide back to the overview.
     const onDblClick = (e: MouseEvent) => {
+      clearClicks();
       markInteract();
+      if (performance.now() - lastPluckMs < 700) return; // that was quick petal plucking
       const hit = aimAt(e.clientX, e.clientY, true);
       if (hit === null) {
         startResetToOverview();
@@ -408,8 +525,22 @@ export default function CameraController({
       }
     };
 
+    // dev only: lets headless checks find what is under a screen point (never shipped in a build)
+    if (import.meta.env.DEV) {
+      (window as unknown as { __daisyPick?: unknown }).__daisyPick = (x: number, y: number) => {
+        const hit = ensurePicker()?.pick(x, y, persp);
+        if (!hit) return null;
+        return {
+          id: hit.id,
+          comp: Math.round(daisy.attributes.iMeta[hit.id * 4]),
+          flower: Math.round(daisy.attributes.iFlower[hit.id * 4]),
+        };
+      };
+    }
+
     dom.addEventListener('wheel', onWheel, { capture: true, passive: false });
     dom.addEventListener('pointerdown', onPointerDown, { capture: true });
+    dom.addEventListener('pointerup', onPointerUp);
     dom.addEventListener('touchstart', onTouchStart, { capture: true, passive: false });
     dom.addEventListener('touchmove', onTouchMove, { capture: true, passive: false });
     dom.addEventListener('touchend', onTouchEnd, { capture: true });
@@ -422,6 +553,8 @@ export default function CameraController({
     return () => {
       dom.removeEventListener('wheel', onWheel, { capture: true });
       dom.removeEventListener('pointerdown', onPointerDown, { capture: true });
+      dom.removeEventListener('pointerup', onPointerUp);
+      clearClicks();
       dom.removeEventListener('touchstart', onTouchStart, { capture: true });
       dom.removeEventListener('touchmove', onTouchMove, { capture: true });
       dom.removeEventListener('touchend', onTouchEnd, { capture: true });
@@ -453,6 +586,7 @@ export default function CameraController({
     if (!ctrl) return;
 
     const clampedDt = Math.min(dt, 0.05);
+    petalState.tick(uniforms.uTime.value as number);
     const reset = resetAnimRef.current;
 
     if (reset.active) {
@@ -583,6 +717,13 @@ export default function CameraController({
       dist > AUTO_ROTATE_MIN_DIST &&
       Math.abs(zoomVelRef.current) < 1e-4 &&
       performance.now() - lastInteractMsRef.current > AUTO_ROTATE_IDLE_MS;
+    {
+      // positive speed turns the azimuth down, negative turns it up
+      const th = ctrl.getAzimuthalAngle();
+      if (th > IDLE_SWING_RAD) swingDirRef.current = 1;
+      else if (th < -IDLE_SWING_RAD) swingDirRef.current = -1;
+      ctrl.autoRotateSpeed = 0.35 * swingDirRef.current;
+    }
 
     // Hold flower still & stop autoRotate when zoomed in (< 3), restore when > 4
     if (!zoomedInRef.current && dist < 3) {
