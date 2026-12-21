@@ -5,6 +5,7 @@ import { solidVertex, solidFragment, glowVertex, glowFragment } from '../shaders
 import type { TextAtlas } from '../utils/textAtlas';
 import type { ClumpData } from '../utils/daisyCoordinates';
 import type { DaisyUniforms } from '../animations/growthTimeline';
+import { getPetals } from '../utils/petals';
 
 interface TypographyDaisyProps {
   atlas: TextAtlas;
@@ -33,6 +34,11 @@ export default function TypographyDaisy({
     for (const [k, arr] of Object.entries(daisy.attributes)) {
       g.setAttribute(k, new THREE.InstancedBufferAttribute(arr as Float32Array, four.has(k) ? 4 : 3));
     }
+    // which petal each ray sentence belongs to ("loves me, loves me not"), packed into the
+    // unused iMeta.y (WebGL allows only 16 vertex attributes, all already in use)
+    const petalOf = getPetals(daisy).petalOf;
+    const meta = daisy.attributes.iMeta;
+    for (let i = 0; i < daisy.count; i++) meta[i * 4 + 1] = petalOf[i] + 1;
     g.instanceCount = daisy.count;
     base.dispose();
     return g;

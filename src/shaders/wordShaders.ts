@@ -30,13 +30,9 @@ const vertex = /* glsl */ `
   uniform vec3 uSeedC[32];     // the word's colour (linear)
 
   // ---- click interactions (set by CameraController)
-  // 1. "loves me, loves me not": one daisy at a time sheds its ray petals in order
-  uniform int uPluckF;          // flower being plucked (-1: none)
-  uniform float uPluckStart;    // uTime when plucking began
-  uniform float uPluckA0;       // angle fraction where plucking starts (just before the clicked petal)
-  uniform int uPluckN;          // number of petals on that flower
-  uniform vec4 uPluckA[10];     // every petal's order key in [0,1); unused slots = 2.0
-  uniform int uPluckHero;       // the sentence of the last petal that floats up as "loves me"
+  // 1. "loves me, loves me not": each click plucks one petal. One texel per petal (40 x 9):
+  //    r = uTime it was plucked (-100: on the flower), g = +1 warm / -1 cool, b = regrow start
+  uniform sampler2D uPetalTex;
   // 3. translation wave: sentences flip into one language as a ring passes them
   uniform float uWaveStart;
   uniform vec3 uWaveOrigin;
@@ -60,15 +56,6 @@ const vertex = /* glsl */ `
   vec3 rotAxis(vec3 v, vec3 k, float a) {   // Rodrigues: rotate v about unit axis k
     float c = cos(a), s = sin(a);
     return v * c + cross(k, v) * s + k * dot(k, v) * (1.0 - c);
-  }
-  // a petal's angle around its head (rest pose), as a fraction of a turn; the CPU computes
-  // the very same value to decide the plucking order
-  float petalFrac(vec3 hinge, int fl) {
-    vec3 ax = normalize(uHeadAxis[fl]);
-    vec3 r1 = normalize(cross(ax, abs(ax.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
-    vec3 r2 = cross(ax, r1);
-    vec3 d = hinge - uHeadBase[fl];
-    return atan(dot(d, r2), dot(d, r1)) / 6.2831853;
   }
   mat3 rotZX(float az, float ax) {
     float cz = cos(az), sz = sin(az), cx = cos(ax), sx = sin(ax);
@@ -173,33 +160,23 @@ const vertex = /* glsl */ `
     target += windOff;
     hingeW += windOff;
 
-    // ---- 1. loves me, loves me not: petals come off one by one (slowing down), tumble away on
-    // the wind glowing warm ("loves me") or cool ("loves me not"); the last one is always
-    // "loves me" and its sentence floats up in front of the viewer; then the petals regrow.
-    float pluckVis = 1.0, pluckGlow = 0.0, pluckTint = 0.0, heroT = -1.0;
-    if (uSproutSlot < 0 && uPluckF >= 0 && f == uPluckF && !isLeaf && comp > 2.5 && comp < 3.5) {
-      float bt = uTime - uPluckStart;
-      float ak = fract(petalFrac(iHinge, f) - uPluckA0 + 1.0);
-      int rank = 0;
-      for (int k = 0; k < 10; k++) {
-        vec4 q = uPluckA[k];
-        rank += int(q.x < ak - 1e-4) + int(q.y < ak - 1e-4) + int(q.z < ak - 1e-4) + int(q.w < ak - 1e-4);
-      }
-      bool isLast = rank >= uPluckN - 1;
-      float xr = float(rank) / float(max(uPluckN - 1, 1));
-      float tr = 0.35 + 5.2 * xr * xr + (isLast ? 0.8 : 0.0);   // the last one keeps you waiting
-      float t = bt - tr;
-      float rg0 = 10.75 + float(rank) * 0.025;                    // regrowth, petal by petal
-      float g = smoothstep(rg0, rg0 + 1.3, bt);
-      if (bt >= 0.0 && t > 0.0) {
+    // ---- 1. loves me, loves me not: the petal you click comes off and tumbles away on the
+    // wind, glowing warm ("loves me") or cool ("loves me not"); the last one plucked from a
+    // daisy is always "loves me". Bare (or long-untouched) daisies grow their petals back.
+    float pluckVis = 1.0, pluckGlow = 0.0, pluckTint = 0.0;
+    // iMeta.y = petal number + 1 (flower * 40 + petal), 0 for anything that is not a ray petal
+    if (uSproutSlot < 0 && iMeta.y > 0.5) {
+      int pk = int(iMeta.y - 0.5);
+      vec4 ps = texelFetch(uPetalTex, ivec2(pk % 40, pk / 40), 0);
+      float t = uTime - ps.r;
+      if (ps.r > -50.0 && t > 0.0) {
+        float g = smoothstep(ps.b, ps.b + 1.3, uTime);
         if (g > 0.0) {
-          target = hingeW + (target - hingeW) * g;
+          target = hingeW + (target - hingeW) * g;              // grows back from its hinge
           pluckVis = g;
           pluckGlow = 0.35 * (1.0 - g);
-        } else if (gl_InstanceID == uPluckHero) {
-          heroT = t;
         } else {
-          float pr = fract(sin(float(rank) * 12.9898 + float(f) * 4.1) * 43758.5453);
+          float pr = fract(sin(float(pk) * 12.9898 + 4.1) * 43758.5453);
           vec3 radial = normalize(hingeW - headCentre + vec3(1e-4));
           float pull = smoothstep(0.0, 0.3, t);
           vec3 off = radial * (0.12 * pull + 0.35 * t) * max(budScale, 0.3)
@@ -210,9 +187,9 @@ const vertex = /* glsl */ `
           target = hingeW + rotAxis(target - hingeW, tAx, tumble) + off;
           T = rotAxis(T, tAx, tumble);
           N = rotAxis(N, tAx, tumble);
-          pluckVis = 1.0 - smoothstep(1.7, 2.7, t);
+          pluckVis = 1.0 - smoothstep(1.7, 2.7, t);              // gone after 2.7 s (FALL_DUR)
           pluckGlow = 0.75 * (1.0 - smoothstep(0.0, 1.5, t));
-          pluckTint = ((uPluckN - 1 - rank) % 2 == 0) ? 1.0 : -1.0;
+          pluckTint = ps.g;
         }
       }
     }
@@ -327,27 +304,6 @@ const vertex = /* glsl */ `
       fresh = (1.0 - settleS) * smoothstep(0.05, 0.5, se);
       seedMix = 1.0 - smoothstep(0.0, 0.75, se); // 1 = still looks like the loading word
     }
-    // ---- "loves me": the last petal's sentence floats up in front of the viewer, readable
-    vec3 fwdV = -vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]);
-    if (heroT >= 0.0) {
-      float D = 1.6;
-      float P00 = projectionMatrix[0][0];
-      float P11 = projectionMatrix[1][1];
-      float up = 1.0 - pow(1.0 - clamp(heroT / 1.4, 0.0, 1.0), 3.0);
-      vec3 Oh = cameraPosition + fwdV * D + camUp * ((0.12 + 0.01 * sin(uTime * 1.3)) * D / P11);
-      float hB = 0.10 * D / P11;                       // ~5% of the screen tall
-      float wB = hB * len / max(h, 1e-6);
-      float maxW = 1.5 * D / P00;
-      if (wB > maxW) { hB *= maxW / wB; wB = maxW; }
-      vec3 path = mix(target, Oh, up) + vec3(0.0, 0.35, 0.0) * sin(3.14159 * up);
-      vec3 billH = camRight * p.x * mix(len, wB, up) + camUp * p.y * mix(h, hB, up);
-      wp = path + mix(surf, billH, smoothstep(0.0, 0.5, up));
-      vis = 1.0 - smoothstep(4.0, 4.6, heroT);
-      fresh = 0.55 * (1.0 - smoothstep(3.4, 4.6, heroT));
-      pluckTint = 1.0;
-      pluckGlow = 1.0;
-    }
-
     // ---- 4. sprout pass: pollen drifts from the disc on the wind and builds a tiny daisy
     vec3 sproutCol = vec3(-1.0);
     if (uSproutSlot >= 0) {

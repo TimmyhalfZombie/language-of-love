@@ -15,6 +15,7 @@ import ReflectiveFloor from './ReflectiveFloor';
 import ParticleSystem from './ParticleSystem';
 import CameraController from './CameraController';
 import type { SeedWord } from './LoadingWords';
+import { createPetalTexture } from '../utils/petals';
 
 const MAX_SEEDS = 32; // must match uSeedInst[32] in wordShaders
 // loading words become stem/leaf sentences that land in this window, so each one has a
@@ -110,12 +111,7 @@ export default function Experience({
       uSeedA: { value: Array.from({ length: MAX_SEEDS }, () => new THREE.Vector4()) },
       uSeedC: { value: Array.from({ length: MAX_SEEDS }, () => new THREE.Vector3()) },
       // click interactions (see CameraController and wordShaders)
-      uPluckF: { value: -1 },
-      uPluckStart: { value: -100 },
-      uPluckA0: { value: 0 },
-      uPluckN: { value: 0 },
-      uPluckA: { value: Array.from({ length: 10 }, () => new THREE.Vector4(2, 2, 2, 2)) },
-      uPluckHero: { value: -1 },
+      uPetalTex: { value: createPetalTexture() },
       uWaveStart: { value: -100 },
       uWaveOrigin: { value: new THREE.Vector3() },
       uWaveUV: { value: new THREE.Vector4() },

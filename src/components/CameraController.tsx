@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import type { ClumpData } from '../utils/daisyCoordinates';
 import type { TextAtlas } from '../utils/textAtlas';
 import { WordPicker, type PickHit } from '../utils/wordPicker';
+import { getPetals, PetalState } from '../utils/petals';
 import type { CameraState, DaisyUniforms } from '../animations/growthTimeline';
 
 const DEG = Math.PI / 180;
@@ -31,8 +32,7 @@ const CLICK_MOVE_PX = 6;
 const CLICK_MAX_MS = 400;
 const CLICK_DELAY_MS = 300;
 // Click interactions (timings must match wordShaders):
-// 1. loves me / loves me not — the whole pluck + "loves me" + regrowth takes ~13 s
-const PLUCK_TOTAL = 13.2;
+// 1. loves me / loves me not — each click plucks the clicked petal (see utils/petals)
 // 3. translation wave — ring travel + hold + flip back
 const WAVE_TOTAL = 8;
 // 4. seeds — at most one new sprout every this many seconds; 5 slots, 4 visible at once
@@ -107,38 +107,12 @@ export default function CameraController({
   const lastInteractMsRef = useRef(0);
   const sproutRef = useRef({ next: 0, last: -100 });
 
-  // each flower's ray petals: their angle around the head (same formula as petalFrac in the
-  // shader) and the sentences they are made of
-  const petalsByFlower = useMemo(() => {
-    const A = daisy.attributes;
-    const out: Array<Array<{ frac: number; ids: number[] }>> = [];
-    const maps: Array<Map<string, { frac: number; ids: number[] }>> = [];
-    const up = new THREE.Vector3(0, 1, 0);
-    const xAx = new THREE.Vector3(1, 0, 0);
-    const r1 = new THREE.Vector3();
-    const r2 = new THREE.Vector3();
-    const d = new THREE.Vector3();
-    for (let i = 0; i < daisy.count; i++) {
-      if (Math.round(A.iMeta[i * 4]) !== COMP_RAY) continue;
-      const fi = Math.round(A.iFlower[i * 4]);
-      if (fi < 0 || fi > 8) continue;
-      const hx = A.iHinge[i * 3], hy = A.iHinge[i * 3 + 1], hz = A.iHinge[i * 3 + 2];
-      const key = `${hx.toFixed(4)},${hy.toFixed(4)},${hz.toFixed(4)}`;
-      const m = (maps[fi] ??= new Map());
-      let pt = m.get(key);
-      if (!pt) {
-        const ax = daisy.headAxes[fi].clone().normalize();
-        r1.crossVectors(ax, Math.abs(ax.y) < 0.9 ? up : xAx).normalize();
-        r2.crossVectors(ax, r1);
-        d.set(hx, hy, hz).sub(daisy.headBases[fi]);
-        pt = { frac: Math.atan2(d.dot(r2), d.dot(r1)) / (Math.PI * 2), ids: [] };
-        m.set(key, pt);
-      }
-      pt.ids.push(i);
-    }
-    maps.forEach((m, fi) => (out[fi] = m ? [...m.values()] : []));
-    return out;
-  }, [daisy]);
+  // "loves me, loves me not": which petals are plucked, and their regrowth
+  const petalInfo = useMemo(() => getPetals(daisy), [daisy]);
+  const petalState = useMemo(
+    () => new PetalState(uniforms.uPetalTex.value as THREE.DataTexture, petalInfo),
+    [uniforms, petalInfo]
+  );
 
   // the GPU picker is created lazily, the first time it is needed
   const getPicker = (): WordPicker | null => {
@@ -382,7 +356,11 @@ export default function CameraController({
     };
 
     let down = { x: 0, y: 0, t: 0 };
-    let clickTimer: number | undefined;
+    const clickTimers = new Set<number>();
+    const clearClicks = () => {
+      clickTimers.forEach((id) => window.clearTimeout(id));
+      clickTimers.clear();
+    };
 
     const onPointerDown = (e: PointerEvent) => {
       markInteract();
@@ -404,8 +382,8 @@ export default function CameraController({
       const now = uniforms.uTime.value as number;
 
       if (comp === COMP_RAY && fi >= 0) {
-        if (now - (uniforms.uPluckStart.value as number) < PLUCK_TOTAL) return;
-        startPluck(fi, hit.id, now);
+        const petal = petalInfo.petalOf[hit.id];
+        if (petal >= 0) petalState.pluck(petal, now);   // just this one petal
       } else if (comp === COMP_DISC && fi >= 0) {
         startSprout(fi, now);
       } else if (comp === COMP_STEM || comp === COMP_LEAF || comp >= 4) {
@@ -417,28 +395,6 @@ export default function CameraController({
         const entry = text ? atlas.entries.find((e) => e.text === text) : undefined;
         uniforms.uWaveAspect.value = entry ? entry.aspect : A.iShape[hit.id * 4] / A.iShape[hit.id * 4 + 1];
       }
-    };
-
-    const startPluck = (fi: number, clickedId: number, now: number) => {
-      const petals = petalsByFlower[fi];
-      if (!petals || petals.length < 2) return;
-      const clicked = petals.find((pt) => pt.ids.includes(clickedId));
-      const a0 = (clicked ? clicked.frac : petals[0].frac) - 0.004;
-      const fract = (x: number) => x - Math.floor(x);
-      const order = petals.map((pt) => ({ pt, a: fract(pt.frac - a0 + 1) })).sort((x, y) => x.a - y.a);
-      const keys = uniforms.uPluckA.value as THREE.Vector4[];
-      const flat = new Array(40).fill(2);
-      order.slice(0, 40).forEach((o, k) => (flat[k] = o.a));
-      keys.forEach((v, k) => v.set(flat[k * 4], flat[k * 4 + 1], flat[k * 4 + 2], flat[k * 4 + 3]));
-      // the last petal's longest sentence becomes the "loves me" that floats up
-      const last = order[Math.min(order.length, 40) - 1].pt;
-      let hero = last.ids[0];
-      for (const id of last.ids) if (daisy.attributes.iShape[id * 4] > daisy.attributes.iShape[hero * 4]) hero = id;
-      uniforms.uPluckN.value = Math.min(order.length, 40);
-      uniforms.uPluckA0.value = a0;
-      uniforms.uPluckHero.value = hero;
-      uniforms.uPluckF.value = fi;
-      uniforms.uPluckStart.value = now;
     };
 
     const startSprout = (fi: number, now: number) => {
@@ -472,8 +428,11 @@ export default function CameraController({
       if (moved > CLICK_MOVE_PX || e.timeStamp - down.t > CLICK_MAX_MS) return;
       const x = e.clientX;
       const y = e.clientY;
-      window.clearTimeout(clickTimer);
-      clickTimer = window.setTimeout(() => scatterAt(x, y), CLICK_DELAY_MS);
+      const id = window.setTimeout(() => {
+        clickTimers.delete(id);
+        scatterAt(x, y);
+      }, CLICK_DELAY_MS);
+      clickTimers.add(id);
     };
 
     // 2-finger pinch: same zoom-to-point, anchored at the pinch midpoint
@@ -533,7 +492,7 @@ export default function CameraController({
     // Double-click a sentence: glide straight in to it, stopping at the readable limit.
     // Double-click empty background: glide back to the overview.
     const onDblClick = (e: MouseEvent) => {
-      window.clearTimeout(clickTimer);
+      clearClicks();
       markInteract();
       const hit = aimAt(e.clientX, e.clientY, true);
       if (hit === null) {
@@ -582,7 +541,7 @@ export default function CameraController({
       dom.removeEventListener('wheel', onWheel, { capture: true });
       dom.removeEventListener('pointerdown', onPointerDown, { capture: true });
       dom.removeEventListener('pointerup', onPointerUp);
-      window.clearTimeout(clickTimer);
+      clearClicks();
       dom.removeEventListener('touchstart', onTouchStart, { capture: true });
       dom.removeEventListener('touchmove', onTouchMove, { capture: true });
       dom.removeEventListener('touchend', onTouchEnd, { capture: true });
@@ -614,6 +573,7 @@ export default function CameraController({
     if (!ctrl) return;
 
     const clampedDt = Math.min(dt, 0.05);
+    petalState.tick(uniforms.uTime.value as number);
     const reset = resetAnimRef.current;
 
     if (reset.active) {
