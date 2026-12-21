@@ -411,10 +411,10 @@ export default function CameraController({
       const viewAng = Math.atan2(camera.position.z, camera.position.x);
       const spot = new THREE.Vector3();
       for (let tries = 0; tries < 16; tries++) {
-        const ang = viewAng + (Math.random() - 0.5) * 2.0;
-        const r = 3.0 + Math.random() * 1.0;
+        const ang = viewAng + (Math.random() - 0.5) * 1.3 * (1 + tries * 0.1);
+        const r = 3.4 + Math.random() * 1.0;   // the patch is ~1 wide; clear of the leaf bed
         spot.set(Math.cos(ang) * r, 0, Math.sin(ang) * r);
-        const clash = slots.some((s, j) => j !== k && s.w >= 0 && now - s.y < 0 && spots[j].distanceTo(spot) < 1.0);
+        const clash = slots.some((s, j) => j !== k && s.w >= 0 && now - s.y < 0 && spots[j].distanceTo(spot) < 1.6);
         if (!clash) break;
       }
       spots[k].copy(spot);

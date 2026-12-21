@@ -307,9 +307,11 @@ const vertex = /* glsl */ `
       fresh = (1.0 - settleS) * smoothstep(0.05, 0.5, se);
       seedMix = 1.0 - smoothstep(0.0, 0.75, se); // 1 = still looks like the loading word
     }
-    // ---- 4. sprout pass: pollen drifts from the disc on the wind and builds a tiny daisy.
-    // Each sprout has its own geometry: its flower's disc florets, copied 2-6 times (iMeta.y =
-    // copy index) so there are always ~1800 sentences — enough to draw solid little petals.
+    // ---- 4. seeds: the disc's sentences drift off as glowing seeds, sink into the ground in a
+    // little patch beside the clump, and 4-5 baby daisies grow up out of the soil: the stem
+    // pushes up, two leaves unfurl, a bud appears on top and opens.
+    // Each sprout has its own geometry: its flower's disc florets copied several times
+    // (iMeta.y = copy index), so there are always enough sentences for solid little flowers.
     vec3 sproutCol = vec3(-1.0);
     if (uSproutSlot >= 0) {
       vec4 sk = uSproutA[uSproutSlot];
@@ -317,63 +319,81 @@ const vertex = /* glsl */ `
       float st = uTime - sk.x;
       float s2 = fract(seed + iMeta.y * 0.6180339);      // every copy gets its own randoms
       float q0 = hsh(s2, 1.0), q1 = hsh(s2, 2.0), q2 = hsh(s2, 3.0), q3 = hsh(s2, 4.0);
-      float q4 = hsh(s2, 5.0), q5 = hsh(s2, 6.0);
-      float Hs = 0.8;
-      vec3 hax = normalize(vec3(0.0, 1.0, 0.85));   // the little head looks toward +z (the viewer, see yaw)
+      float q4 = hsh(s2, 5.0), q5 = hsh(s2, 6.0), q6 = hsh(s2, 7.0);
+
+      // which baby daisy this sentence belongs to (4 or 5 per click), and that baby's traits
+      float nB = 4.0 + step(0.5, hsh(sk.x, 9.0));
+      float kb = floor(q6 * nB);
+      float bs = sk.x * 0.37 + kb * 1.37;
+      float bAng = kb / nB * 6.2831853 + (hsh(bs, 1.0) - 0.5) * 0.9;
+      float bRad = kb < 0.5 ? 0.05 : 0.28 + 0.32 * hsh(bs, 2.0);
+      vec3 base = vec3(cos(bAng) * bRad, 0.0, sin(bAng) * bRad);
+      float H = 0.7 + 0.3 * hsh(bs, 3.0);                   // 0.7-1.0 tall (the clump is ~6)
+      float bend = (hsh(bs, 4.0) - 0.5) * 0.16;
+      float tilt = (hsh(bs, 5.0) - 0.5) * 0.5;
+      float tg = 2.6 + kb * 0.35 + 0.3 * hsh(bs, 6.0);       // when this baby starts to grow
+
+      float gS = smoothstep(tg, tg + 1.5, st);               // stem height
+      float gL = smoothstep(tg + 0.5, tg + 1.6, st);         // leaves unfurl
+      float gB = smoothstep(tg + 0.6, tg + 1.3, st);         // bud appears
+      float gO = smoothstep(tg + 1.2, tg + 2.6, st);         // bud opens
+
+      vec3 hax = normalize(vec3(tilt, 1.0, 0.85));           // head looks toward +z (the viewer, see yaw)
       vec3 e1 = normalize(cross(hax, vec3(0.0, 0.0, 1.0)));
       vec3 e2 = cross(hax, e1);
-      vec3 headC = vec3(0.0, Hs, 0.04);
+      float Hc = H * gS;
+      vec3 headC = base + vec3(bend * Hc, Hc, 0.03 * gS);
       vec3 lp, lT, lN, col;
-      float maxL, hh, arrive;
-      if (q0 < 0.16) {                       // stem: three strands side by side
-        float lane = floor(q2 * 3.0) - 1.0;
+      float maxL, hh, part;                                  // part: 0 stem, 1 leaf, 2 head
+      if (q0 < 0.16) {                                       // stem: two strands
+        float lane = q2 < 0.5 ? -1.0 : 1.0;
         float u = q1;
-        lp = vec3(0.02 * sin(u * 2.6) + lane * 0.0055, u * Hs, (q3 - 0.5) * 0.006);
-        lT = normalize(vec3(0.052 * cos(u * 2.6), Hs, 0.0));
+        lp = base + vec3(bend * Hc * u * u + lane * 0.006, u * Hc, (q3 - 0.5) * 0.005);
+        lT = normalize(vec3(2.0 * bend * u + 1e-4, 1.0, 0.0));
         lN = vec3(0.0, 0.0, 1.0);
-        maxL = 0.06; hh = 0.005; arrive = 1.9 + u * 0.7; col = vec3(0.20, 0.50, 0.30);
-      } else if (q0 < 0.28) {                // two leaf blades
+        maxL = 0.05; hh = 0.008; col = vec3(0.20, 0.50, 0.30); part = 0.0;
+      } else if (q0 < 0.26) {                                // two leaves, unfurling from the stem
         float sd = q1 < 0.5 ? -1.0 : 1.0;
         float u = q2, v = q3 * 2.0 - 1.0;
-        vec3 ld = normalize(vec3(sd * 0.85, 0.55, 0.2));
+        vec3 ldOpen = normalize(vec3(sd * 0.85, 0.6, 0.2));
+        vec3 ld = normalize(mix(vec3(sd * 0.05, 1.0, 0.0), ldOpen, gL));
         vec3 side = normalize(cross(ld, vec3(0.0, 0.0, 1.0)));
-        float w = 0.032 * pow(sin(3.14159 * min(u * 1.05, 1.0)), 0.8);
-        lp = vec3(0.0, Hs * (sd > 0.0 ? 0.22 : 0.15), 0.0) + ld * (0.01 + u * 0.2) + side * v * w
-           + vec3(0.0, -0.04 * u * u, 0.0);
-        lT = normalize(ld + vec3(0.0, -0.08 * u, 0.0));
+        float Ll = 0.17 * gL;
+        float w = 0.026 * gL * pow(sin(3.14159 * min(u * 1.05, 1.0)), 0.8);
+        float y0 = H * (sd > 0.0 ? 0.24 : 0.16) * gS;
+        lp = base + vec3(bend * y0 * y0 / max(H, 0.1), y0, 0.0) + ld * (0.01 + u * Ll) + side * v * w
+           + vec3(0.0, -0.035 * u * u * gL, 0.0);
+        lT = normalize(ld + vec3(0.0, -0.08 * u * gL, 0.0));
         lN = vec3(0.0, 0.0, 1.0);
-        maxL = 0.045; hh = 0.0045; arrive = 2.4 + u * 0.5; col = vec3(0.24, 0.56, 0.32);
-      } else if (q0 < 0.5) {                 // golden domed centre
-        float R = 0.042;
+        maxL = 0.04; hh = 0.007; col = vec3(0.24, 0.56, 0.32); part = 1.0;
+      } else if (q0 < 0.46) {                                // golden centre
+        float R = 0.032 * gB * mix(0.6, 1.0, gO);
         float rr = sqrt(q1) * R, aa = q2 * 6.2831853;
-        lp = headC + (e1 * cos(aa) + e2 * sin(aa)) * rr + hax * (0.014 * (1.0 - rr * rr / (R * R)) + 0.004);
+        lp = headC + (e1 * cos(aa) + e2 * sin(aa)) * rr + hax * (0.012 * gB * (1.0 - q1) + 0.004);
         lT = e1 * cos(aa + 1.5708) + e2 * sin(aa + 1.5708);
         lN = hax;
-        maxL = 0.018; hh = 0.0035; arrive = 3.6 + q3 * 0.5;
-        col = mix(iColor.rgb, vec3(0.95, 0.68, 0.12), 0.5);
-      } else {                               // sixteen filled white petals
-        float kp = floor(q1 * 16.0);
-        float aa = kp / 16.0 * 6.2831853 + 0.12 * (fract(kp * 0.37) - 0.5);
+        maxL = 0.016; hh = 0.0055; col = mix(iColor.rgb, vec3(0.95, 0.68, 0.12), 0.5); part = 2.0;
+      } else {                                               // 14 white petals, closed bud -> open
+        float kp = floor(q1 * 14.0);
+        float aa = kp / 14.0 * 6.2831853 + 0.14 * (fract(kp * 0.37) - 0.5);
         float u = q2, v = q3 * 2.0 - 1.0;
-        float Lp = 0.16 * (0.92 + 0.16 * fract(kp * 0.71));
-        vec3 rd = e1 * cos(aa) + e2 * sin(aa);
-        vec3 side = cross(hax, rd);
-        float w = 0.019 * pow(sin(3.14159 * (0.08 + 0.92 * u)), 0.7);   // narrow base, round tip
-        lp = headC + rd * (0.045 + u * Lp) + side * v * w - hax * 0.025 * u * u;
-        lT = normalize(rd - hax * 0.05 * u);
-        lN = hax;
-        maxL = 0.05; hh = 0.0042; arrive = 3.0 + kp / 16.0 * 0.6 + u * 0.2; col = vec3(0.93, 0.94, 0.97);
+        float Lp = 0.12 * (0.9 + 0.2 * fract(kp * 0.71)) * gB * mix(0.45, 1.0, gO);
+        vec3 rdOpen = e1 * cos(aa) + e2 * sin(aa);
+        vec3 rd = normalize(mix(hax + rdOpen * 0.15, rdOpen - hax * 0.08, gO));   // petals fold up in the bud
+        vec3 side = normalize(cross(hax, rdOpen));
+        float w = 0.016 * mix(0.45, 1.0, gO) * pow(sin(3.14159 * (0.08 + 0.92 * u)), 0.7);
+        lp = headC + rd * (0.034 * gB + u * Lp) + side * v * w;
+        lT = rd;
+        lN = normalize(mix(side, hax, gO));
+        maxL = 0.04; hh = 0.0075; col = vec3(0.93, 0.94, 0.97); part = 2.0;
       }
       lN = normalize(lN - dot(lN, lT) * lT);
-      // the little daisy is ~1.8 units tall (the clump is ~6)
-      float SC = 2.3;
-      lp *= SC; hh *= SC; maxL *= SC;
-      // gentle sway of the little plant, more toward its top
-      float swA = 0.05 * sin(uTime * 1.1 + sk.z * 3.0) * (lp.y / (Hs * SC));
-      lp = rotAxis(lp, vec3(0.0, 0.0, 1.0), swA);
+      // gentle sway once grown, more toward the top
+      float swA = 0.06 * gO * sin(uTime * 1.2 + bs * 3.0) * clamp(lp.y / max(H, 0.1), 0.0, 1.2);
+      lp = base + rotAxis(lp - base, vec3(0.0, 0.0, 1.0), swA);
       lT = rotAxis(lT, vec3(0.0, 0.0, 1.0), swA);
       lN = rotAxis(lN, vec3(0.0, 0.0, 1.0), swA);
-      // turn the plant to its own yaw
+      // turn the patch to face the viewer it was sown for
       vec3 yAx = vec3(0.0, 1.0, 0.0);
       lp = rotAxis(lp, yAx, sk.z);
       lT = rotAxis(lT, yAx, sk.z);
@@ -383,25 +403,36 @@ const vertex = /* glsl */ `
       float L = hh * len / max(h, 1e-6);
       if (L > maxL) { hh *= maxL / L; L = maxL; }
 
+      // phase 1: the seed flies from the disc and sinks into the soil at its baby's root
       float launch = q4 * 0.5;
-      float l = clamp((st - launch) / max(arrive - launch, 0.3), 0.0, 1.0);
-      float ee = l * l * (3.0 - 2.0 * l);
-      vec3 P0 = target;
-      vec3 Cp = mix(P0, P1, 0.5) + vec3(0.0, 1.0 + q5 * 1.2, 0.0) + windDir * (0.2 + q4 * 0.4)
-              + windSide * (q5 - 0.5) * 1.2;
-      vec3 pp = (1.0 - ee) * (1.0 - ee) * P0 + 2.0 * (1.0 - ee) * ee * Cp + ee * ee * P1
-              + vec3(sin(st * 5.0 + s2 * 30.0), cos(st * 4.3 + s2 * 20.0), sin(st * 3.7 + s2 * 11.0))
-                * 0.06 * sin(3.14159 * ee);
-      float settleP = smoothstep(0.65, 1.0, l);
-      vec3 surfP = lT * (p.x * L) + cross(lN, lT) * (p.y * hh);
-      vec3 billP = camRight * p.x * mix(len, L, ee) + camUp * p.y * mix(h, hh, ee);
+      float tLand = 1.7 + q5 * 0.6;
       float wither = smoothstep(0.0, 1.6, uTime - sk.y);
-      wp = pp + mix(billP, surfP, settleP) - vec3(0.0, 0.25 * wither, 0.0);
-      N = lN;
-      vis = step(launch, st) * smoothstep(0.0, 0.12, st - launch) * (1.0 - wither);
-      fresh = 0.9 * (1.0 - settleP);
-      a = settleP;
-      sproutCol = mix(iColor.rgb, col, smoothstep(0.4, 1.0, l));
+      if (st < tLand) {
+        float l = clamp((st - launch) / max(tLand - launch, 0.3), 0.0, 1.0);
+        float ee = l * l * (3.0 - 2.0 * l);
+        vec3 P0 = target;
+        vec3 Pg = ground + rotAxis(base, yAx, sk.z) + vec3((q1 - 0.5) * 0.12, -0.02, (q2 - 0.5) * 0.12);
+        vec3 Cp = mix(P0, Pg, 0.5) + vec3(0.0, 0.9 + q5 * 1.0, 0.0) + windSide * (q3 - 0.5) * 1.0;
+        vec3 pp = (1.0 - ee) * (1.0 - ee) * P0 + 2.0 * (1.0 - ee) * ee * Cp + ee * ee * Pg
+                + vec3(sin(st * 5.0 + s2 * 30.0), cos(st * 4.3 + s2 * 20.0), sin(st * 3.7 + s2 * 11.0))
+                  * 0.05 * sin(3.14159 * ee);
+        float shrink = mix(1.0, 0.35, ee);
+        wp = pp + (camRight * p.x * len + camUp * p.y * h) * shrink;
+        vis = step(launch, st) * smoothstep(0.0, 0.12, st - launch) * (1.0 - smoothstep(0.85, 1.0, l));
+        fresh = 0.9;
+        a = 0.0;
+        sproutCol = iColor.rgb;
+      } else {
+        // phase 2: the plant grows out of the ground
+        vec3 surfP = lT * (p.x * L) + cross(lN, lT) * (p.y * hh);
+        wp = P1 + surfP - vec3(0.0, 0.2 * wither, 0.0);
+        N = lN;
+        float shown = part < 0.5 ? step(0.001, gS) : (part < 1.5 ? step(0.001, gL) : step(0.001, gB));
+        vis = shown * (1.0 - wither);
+        fresh = 0.35 * (1.0 - gO) * shown;
+        a = 1.0;
+        sproutCol = col;
+      }
     }
     vWorldPos = wp;
 

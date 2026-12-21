@@ -8,8 +8,9 @@ import type { DaisyUniforms } from '../animations/growthTimeline';
 import { getPetals } from '../utils/petals';
 
 const FOUR = new Set(['iUV', 'iShape', 'iTime', 'iColor', 'iMeta', 'iFlower']);
-// every sprout ("seeds") is drawn with about this many sentences, whatever its source disc
-const SPROUT_SENTENCES = 1800;
+// every sprout patch ("seeds": 4-5 baby daisies) is drawn with about this many sentences,
+// whatever its source disc
+const SPROUT_SENTENCES = 2400;
 
 interface TypographyDaisyProps {
   atlas: TextAtlas;
@@ -89,7 +90,7 @@ export default function TypographyDaisy({
     for (let i = 0; i < daisy.count; i++) {
       if (Math.round(A.iMeta[i * 4]) === 2 && Math.round(A.iFlower[i * 4]) === fi) ids.push(i);
     }
-    const copies = Math.min(6, Math.max(1, Math.ceil(SPROUT_SENTENCES / Math.max(1, ids.length))));
+    const copies = Math.min(10, Math.max(1, Math.ceil(SPROUT_SENTENCES / Math.max(1, ids.length))));
     const n = ids.length * copies;
     const base = new THREE.PlaneGeometry(1, 1, 8, 1);
     const g = new THREE.InstancedBufferGeometry();
