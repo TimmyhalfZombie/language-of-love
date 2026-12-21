@@ -338,7 +338,14 @@ const vertex = /* glsl */ `
       float ba = hsh(bs, 1.0) * 6.2831853, br = sqrt(hsh(bs, 2.0)) * (0.42 + 0.25 * hsh(gs, 3.0));   // groups overlap into one band
       vec3 base = gC + vec3(cos(ba) * br, 0.0, sin(ba) * br);
       float sz = 0.6 + 0.85 * pow(hsh(bs, 3.0), 1.3);    // small ones and big ones
-      float H = 0.9 * sz;
+      // older rings stretch a little each time pollen lands in a newer ring (about 3% per
+      // click, eased in as the new babies come up), so the first ring always stands tallest
+      float taller = 0.0;
+      for (int j = 0; j < 12; j++) {
+        vec4 sj = uSproutA[j];
+        if (sj.w >= 0.0 && uSproutPos[j].y > ring + 0.5) taller += 0.03 * smoothstep(sj.x + 3.5, sj.x + 7.0, uTime);
+      }
+      float H = 0.9 * sz * (1.0 + taller);
       vec3 outw = normalize(vec3(base.x - centre.x, 0.0, base.z - centre.z) + vec3(1e-4, 0.0, 0.0));
       vec3 sideW = vec3(-outw.z, 0.0, outw.x);
       vec3 bendDir = normalize(outw * 0.8 + sideW * (hsh(bs, 4.0) - 0.5) * 1.4);
