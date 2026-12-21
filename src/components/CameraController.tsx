@@ -23,6 +23,8 @@ const MAX_DIST = 30;
 // so the view never drifts away from the point being zoomed into.
 const AUTO_ROTATE_MIN_DIST = 12;
 const AUTO_ROTATE_IDLE_MS = 4000;
+// the idle drift swings to and fro in front of the flowers and never shows their backs
+const IDLE_SWING_RAD = 0.7;
 // Re-pick the surface under the cursor at most this often while the wheel keeps spinning.
 const REPICK_MS = 120;
 const REPICK_PX = 3;
@@ -104,6 +106,7 @@ export default function CameraController({
   const anchorRef = useRef(new THREE.Vector3());
   const lastPickRef = useRef({ x: -1, y: -1, t: 0 });
   const lastInteractMsRef = useRef(0);
+  const swingDirRef = useRef(1);
   const sproutRef = useRef({ count: 0, last: -100, arcBase: 0 });
 
   // "loves me, loves me not": which petals are plucked, and their regrowth
@@ -257,7 +260,7 @@ export default function CameraController({
       r.startSpherical.setFromVector3(offsetScratch);
 
       const aspect = sizeRef.current.width / Math.max(1, sizeRef.current.height);
-      computeCamPosition(22, -340, 5, aspect, OVERVIEW_TARGET, endPosScratch);
+      computeCamPosition(22, 0, 5, aspect, OVERVIEW_TARGET, endPosScratch);
       offsetScratch.copy(endPosScratch).sub(OVERVIEW_TARGET);
       r.endSpherical.setFromVector3(offsetScratch);
 
@@ -714,6 +717,13 @@ export default function CameraController({
       dist > AUTO_ROTATE_MIN_DIST &&
       Math.abs(zoomVelRef.current) < 1e-4 &&
       performance.now() - lastInteractMsRef.current > AUTO_ROTATE_IDLE_MS;
+    {
+      // positive speed turns the azimuth down, negative turns it up
+      const th = ctrl.getAzimuthalAngle();
+      if (th > IDLE_SWING_RAD) swingDirRef.current = 1;
+      else if (th < -IDLE_SWING_RAD) swingDirRef.current = -1;
+      ctrl.autoRotateSpeed = 0.35 * swingDirRef.current;
+    }
 
     // Hold flower still & stop autoRotate when zoomed in (< 3), restore when > 4
     if (!zoomedInRef.current && dist < 3) {

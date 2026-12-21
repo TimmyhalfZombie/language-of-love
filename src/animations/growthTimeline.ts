@@ -48,7 +48,7 @@ export function createGrowthTimeline(
   uniforms.uDust.value = 0;
   syncGrowthUniforms(uniforms);
 
-  Object.assign(cam, { radius: 6.5, az: 20, el: 10, follow: 1, ty: 1.2 });
+  Object.assign(cam, { radius: 6.5, az: 70, el: 10, follow: 1, ty: 1.2 });
 
   const tl = gsap.timeline({ onComplete });
 
@@ -58,19 +58,19 @@ export function createGrowthTimeline(
     .to(uniforms.uSway, { value: 1, duration: 3, ease: 'sine.inOut' }, 18);
 
   // Camera choreography synchronized with the faster ordered growth
-  tl.to(cam, { radius: 9.5, az: -35, el: 12, duration: 6, ease: 'sine.inOut' }, 0)
-    .to(cam, { radius: 12, az: -120, el: 22, duration: 8, ease: 'sine.inOut' }, 6)
+  tl.to(cam, { radius: 9.5, az: 52, el: 12, duration: 6, ease: 'sine.inOut' }, 0)
+    .to(cam, { radius: 12, az: 34, el: 22, duration: 8, ease: 'sine.inOut' }, 6)
     .to(
       cam,
-      { radius: 13, az: -215, el: 34, follow: 0.5, ty: 5.4, duration: 8, ease: 'sine.inOut' },
+      { radius: 13, az: 16, el: 34, follow: 0.5, ty: 5.4, duration: 8, ease: 'sine.inOut' },
       14
     )
     .to(
       cam,
-      { radius: 24, az: -295, el: 7, follow: 0, ty: 2.2, duration: 4, ease: 'sine.inOut' },
+      { radius: 24, az: 6, el: 7, follow: 0, ty: 2.2, duration: 4, ease: 'sine.inOut' },
       22
     )
-    .to(cam, { radius: 22, az: -340, el: 5, ty: 1.6, duration: 4, ease: 'sine.inOut' }, 26);
+    .to(cam, { radius: 22, az: 0, el: 5, ty: 3.2, duration: 4, ease: 'sine.inOut' }, 26);
 
   return tl;
 }
@@ -81,7 +81,7 @@ export function createTourTimeline(cam: CameraState): gsap.core.Timeline {
   tourTl
     .fromTo(
       cam,
-      { radius: 22, az: -340, el: 5, ty: 1.6, follow: 0 },
+      { radius: 22, az: 0, el: 5, ty: 3.2, follow: 0 },
       { radius: 13, az: 270, el: 18, ty: 4.8, follow: 0, duration: 1, ease: 'sine.inOut' }
     )
     .to(cam, { radius: 9, az: 320, el: 42, ty: 5.6, follow: 0, duration: 1, ease: 'sine.inOut' })
